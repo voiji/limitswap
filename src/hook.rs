@@ -1,0 +1,182 @@
+//! Claude Code hook adapter.
+//!
+//!   baton hook pretool  (PreToolUse on Agent|Task|mcp__t3-code__delegate_task)
+//!   baton hook post     (PostToolUse and PostToolUseFailure on every tool;
+//!                        a failed call fires only the second)
+//!   baton hook prompt   (UserPromptSubmit)
+//!
+//! Under T3 Code, a hot account cannot start native subagents: the hook denies
+//! the call and names the T3 provider to use with delegate_task instead. When
+//! no account has room, the session gets the nap protocol (see nap.rs).
+//! Every handler returns the `hookSpecificOutput` object, or None to stay
+//! silent. Any error or panic lets the call through: a broken baton must
+//! never block work.
+
+use serde_json::{Value, json};
+use std::io::{Read, Write};
+
+use crate::accounts;
+use crate::config::Config;
+use crate::ctx::Ctx;
+use crate::nap::{self, Notice};
+use crate::policy::{self, Action, Decision};
+
+fn out(event: &str, fields: Value) -> Option<Value> {
+    let mut obj = json!({ "hookEventName": event });
+    if let (Some(o), Value::Object(f)) = (obj.as_object_mut(), fields) {
+        o.extend(f);
+    }
+    Some(obj)
+}
+
+fn session_id(event: &Value) -> Option<&str> {
+    event.get("session_id").and_then(Value::as_str).filter(|s| !s.is_empty())
+}
+
+/// Nap protocol on a nap decision; forget an old nap on any other decision.
+fn nap_or_clear(ctx: &Ctx, event: &Value, d: &Decision, hook_event: &str) -> Option<Value> {
+    let sid = session_id(event);
+    if d.action != Action::Nap {
+        nap::clear(ctx, sid);
+        return None;
+    }
+    let (notice, rec) = nap::enter(ctx, sid?, d, event);
+    let text = if notice == Notice::Long { nap::long_text(&rec) } else { nap::short_text(&rec) };
+    out(hook_event, json!({ "additionalContext": text }))
+}
+
+pub fn pretool(event: &Value, cfg: &Config, ctx: &Ctx) -> Option<Value> {
+    let tool = event.get("tool_name").and_then(Value::as_str).unwrap_or("");
+    if tool == "Agent" || tool == "Task" {
+        let me = accounts::current(cfg, ctx)?;
+        let d = policy::pick(cfg, ctx, &me.name, true);
+        return match (d.action, &d.t3_provider) {
+            (Action::Switch, Some(provider)) if ctx.under_t3 => out("PreToolUse", json!({
+                "permissionDecision": "deny",
+                "permissionDecisionReason": format!(
+                    "[claude-baton] {}. Do not start subagents on this account now. Start this work \
+                     on the other account instead: call the T3 delegate_task tool with the same task \
+                     text and target.providerInstanceId = \"{provider}\" (mode \"wait\" if you need \
+                     the result in this turn). If delegate_task is not available, tell the user.",
+                    d.reason),
+            })),
+            (Action::Switch, _) => {
+                let target = d.target.as_deref().unwrap_or("another account");
+                out("PreToolUse", json!({ "additionalContext": format!(
+                    "[claude-baton] {}. This session cannot move to {target} by itself; tell the user \
+                     that new work should start in a {target} session.", d.reason) }))
+            }
+            _ => nap_or_clear(ctx, event, &d, "PreToolUse"),
+        };
+    }
+    if tool.ends_with("__delegate_task") {
+        let providers = accounts::t3_providers(cfg, ctx);
+        let explicit = event.pointer("/tool_input/target/providerInstanceId").and_then(Value::as_str);
+        let inst = match explicit {
+            Some(i) => i.to_string(),
+            None => providers.get(&accounts::current(cfg, ctx)?.name)?.clone(),
+        };
+        // Not a Claude account baton knows (for example pi): allow.
+        let name = providers.iter().find(|(_, p)| **p == inst)?.0.clone();
+        let d = policy::pick(cfg, ctx, &name, true);
+        return match (&d.action, &d.t3_provider) {
+            (Action::Switch, Some(p)) if *p != inst => out("PreToolUse", json!({
+                "permissionDecision": "deny",
+                "permissionDecisionReason": format!(
+                    "[claude-baton] {}. Retry delegate_task with target.providerInstanceId = \"{p}\" \
+                     and the same task. Use a model that provider lists in orchestrator_capabilities.",
+                    d.reason),
+            })),
+            (Action::Nap, _) => nap_or_clear(ctx, event, &d, "PreToolUse"),
+            _ => None,
+        };
+    }
+    None
+}
+
+/// After any tool: only the nap protocol. Switching happens at spawn time.
+pub fn post(event: &Value, cfg: &Config, ctx: &Ctx) -> Option<Value> {
+    let me = accounts::current(cfg, ctx)?;
+    let d = policy::pick(cfg, ctx, &me.name, true);
+    if d.action != Action::Nap {
+        nap::clear(ctx, session_id(event));
+        return None;
+    }
+    // The long notice once; then quiet on every tool call until the next
+    // prompt, so the agent can write the checkpoint and schedule.
+    if let Some(rec) = session_id(event).and_then(|s| nap::load(ctx, s)) {
+        if nap::is_pending(ctx, &rec) {
+            return None;
+        }
+    }
+    let name = event.get("hook_event_name").and_then(Value::as_str).unwrap_or("PostToolUse");
+    nap_or_clear(ctx, event, &d, name)
+}
+
+pub fn prompt(event: &Value, cfg: &Config, ctx: &Ctx) -> Option<Value> {
+    let me = accounts::current(cfg, ctx)?;
+    let d = policy::pick(cfg, ctx, &me.name, true);
+    if let Some(o) = nap_or_clear(ctx, event, &d, "UserPromptSubmit") {
+        return Some(o);
+    }
+    match (&d.action, &d.t3_provider, &d.target) {
+        (Action::Switch, Some(p), Some(t)) if ctx.under_t3 => out("UserPromptSubmit", json!({
+            "additionalContext": format!(
+                "[claude-baton] {}. Start new subagent work on {t} with the T3 delegate_task tool, \
+                 target.providerInstanceId = \"{p}\". Native subagents on this account are blocked \
+                 until it cools down.", d.reason),
+        })),
+        _ => None,
+    }
+}
+
+pub fn handle(kind: &str, event: &Value, cfg: &Config, ctx: &Ctx) -> Option<Value> {
+    match kind {
+        "pretool" => pretool(event, cfg, ctx),
+        "post" => post(event, cfg, ctx),
+        "prompt" => prompt(event, cfg, ctx),
+        _ => None,
+    }
+}
+
+/// Entry point: read the event, print the answer, always exit 0.
+pub fn main(kind: &str, ctx: &Ctx) -> i32 {
+    // A panic must stay silent on stderr; it is written to hook.log instead.
+    std::panic::set_hook(Box::new(|_| {}));
+    let mut input = String::new();
+    if std::io::stdin().read_to_string(&mut input).is_err() {
+        return 0;
+    }
+    main_with_input(kind, ctx, &input)
+}
+
+pub fn main_with_input(kind: &str, ctx: &Ctx, input: &str) -> i32 {
+    let result = std::panic::catch_unwind(|| -> Result<Option<Value>, String> {
+        let event: Value = if input.trim().is_empty() {
+            json!({})
+        } else {
+            serde_json::from_str(&input).map_err(|e| e.to_string())?
+        };
+        let cfg = Config::load(ctx).map_err(|e| e.to_string())?;
+        Ok(handle(kind, &event, &cfg, ctx))
+    });
+    match result {
+        Ok(Ok(Some(o))) => println!("{}", json!({ "hookSpecificOutput": o })),
+        Ok(Ok(None)) => {}
+        Ok(Err(e)) => log_error(ctx, kind, &e),
+        Err(p) => {
+            let msg = p.downcast_ref::<String>().cloned()
+                .or_else(|| p.downcast_ref::<&str>().map(|s| s.to_string()))
+                .unwrap_or("panic".into());
+            log_error(ctx, kind, &format!("panic: {msg}"));
+        }
+    }
+    0
+}
+
+fn log_error(ctx: &Ctx, kind: &str, msg: &str) {
+    let _ = std::fs::create_dir_all(&ctx.state_dir);
+    if let Ok(mut f) = std::fs::OpenOptions::new().create(true).append(true).open(ctx.state_dir.join("hook.log")) {
+        let _ = writeln!(f, "{} {kind}\n{msg}\n", policy::local_time(ctx.now, "%Y-%m-%dT%H:%M:%S"));
+    }
+}

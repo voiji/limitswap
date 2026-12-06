@@ -1,0 +1,480 @@
+//! Port of the Python test suite. Each test builds its own `Ctx` around a
+//! temporary home and a fixed clock, so tests run in parallel safely.
+
+use serde_json::{Value, json};
+use std::path::PathBuf;
+use std::sync::atomic::{AtomicUsize, Ordering};
+
+use crate::accounts::{self, Account};
+use crate::config::{AccountCfg, Config};
+use crate::ctx::Ctx;
+use crate::hook;
+use crate::install;
+use crate::nap;
+use crate::policy::{self, Action, State};
+use crate::usage::{self, Reading};
+
+const NOW: f64 = 1_800_000_000.0; // 2027-01-15, a fixed clock
+static N: AtomicUsize = AtomicUsize::new(0);
+
+fn tmpdir() -> PathBuf {
+    let d = std::env::temp_dir().join(format!(
+        "baton-test-{}-{}",
+        std::process::id(),
+        N.fetch_add(1, Ordering::SeqCst)
+    ));
+    let _ = std::fs::remove_dir_all(&d);
+    std::fs::create_dir_all(&d).unwrap();
+    std::fs::canonicalize(&d).unwrap()
+}
+
+struct Env {
+    tmp: PathBuf,
+    ctx: Ctx,
+    cfg: Config,
+}
+
+impl Env {
+    fn new() -> Env {
+        let tmp = tmpdir();
+        let ctx = Ctx {
+            home: tmp.join("home"),
+            config_path: tmp.join("config.json"),
+            state_dir: tmp.join("state"),
+            t3_settings: tmp.join("t3.json"),
+            claude_config_dir: None,
+            under_t3: false,
+            now: NOW,
+            network: false,
+        };
+        std::fs::create_dir_all(&ctx.home).unwrap();
+        Env { tmp, ctx, cfg: Config::default() }
+    }
+
+    fn account(&mut self, name: &str, uuid: Option<&str>, provider: Option<&str>) -> Account {
+        let d = self.ctx.home.join(format!(".claude-{name}"));
+        std::fs::create_dir_all(&d).unwrap();
+        let uuid = uuid.map(String::from).unwrap_or(format!("uuid-{name}"));
+        std::fs::write(d.join(".claude.json"), json!({"oauthAccount": {"accountUuid": uuid}}).to_string()).unwrap();
+        self.cfg.accounts.insert(name.into(), AccountCfg { config_dir: d.to_string_lossy().into() });
+        if let Some(p) = provider {
+            self.cfg.t3_providers.insert(name.into(), p.into());
+        }
+        accounts::by_name(&self.cfg, &self.ctx, name).unwrap()
+    }
+
+    fn reading(&self, a: &Account, pct: f64, resets_at: Option<&str>, age: f64) {
+        let r = Reading {
+            source: Some("endpoint".into()),
+            pct: Some(pct),
+            resets_at: resets_at.map(String::from),
+            fetched_at: Some(NOW - age),
+            ..Default::default()
+        };
+        usage::save(&self.ctx, &a.uuid(&self.ctx).unwrap(), &r).unwrap();
+    }
+
+    fn failover(&mut self, pairs: &[(&str, &[&str])]) {
+        self.cfg.failover = pairs
+            .iter()
+            .map(|(k, v)| (k.to_string(), v.iter().map(|s| s.to_string()).collect()))
+            .collect();
+    }
+
+    fn hook(&self, kind: &str, event: Value) -> Option<Value> {
+        hook::handle(kind, &event, &self.cfg, &self.ctx)
+    }
+}
+
+fn fresh(pct: f64) -> Reading {
+    Reading { source: Some("endpoint".into()), pct: Some(pct), fetched_at: Some(NOW), ..Default::default() }
+}
+
+// ------------------------------------------------------------------ accounts
+
+#[test]
+fn keychain_service_uses_sha256_of_the_folder() {
+    let e = Env::new();
+    let a = Account { name: "p".into(), config_dir: "/Users/someone/.claude-personal".into() };
+    use sha2::{Digest, Sha256};
+    let h: String = Sha256::digest(b"/Users/someone/.claude-personal").iter().take(4).map(|b| format!("{b:02x}")).collect();
+    assert_eq!(a.keychain_service(&e.ctx), format!("Claude Code-credentials-{h}"));
+}
+
+#[test]
+fn keychain_hash_matches_a_known_value() {
+    // Computed by Claude Code for /Users/wporoslo/.claude-personal.
+    let e = Env::new();
+    let a = Account { name: "p".into(), config_dir: "/Users/wporoslo/.claude-personal".into() };
+    assert_eq!(a.keychain_service(&e.ctx), "Claude Code-credentials-617472fa");
+}
+
+#[test]
+fn default_folder_has_no_suffix() {
+    let e = Env::new();
+    std::fs::create_dir_all(e.ctx.home.join(".claude")).unwrap();
+    let a = Account { name: "d".into(), config_dir: accounts::default_dir(&e.ctx) };
+    assert_eq!(a.keychain_service(&e.ctx), "Claude Code-credentials");
+}
+
+// ------------------------------------------------------------------ assess
+
+#[test]
+fn fresh_readings() {
+    let cfg = Config::default();
+    assert_eq!(policy::assess(Some(&fresh(50.0)), &cfg, NOW).state, State::Cool);
+    assert_eq!(policy::assess(Some(&fresh(85.0)), &cfg, NOW).state, State::Hot);
+    let wk = Reading { weekly_pct: Some(96.0), ..fresh(10.0) };
+    assert_eq!(policy::assess(Some(&wk), &cfg, NOW).state, State::Hot);
+}
+
+#[test]
+fn stale_reading_errs_toward_hot() {
+    let cfg = Config::default();
+    let r = Reading { fetched_at: Some(NOW - cfg.fresh_s - 60.0), ..fresh(78.0) };
+    assert_eq!(policy::assess(Some(&r), &cfg, NOW).state, State::Hot);
+}
+
+#[test]
+fn old_hot_reading_stays_hot_until_reset() {
+    let cfg = Config::default();
+    let mut r = Reading {
+        fetched_at: Some(NOW - cfg.stale_s - 60.0),
+        resets_at: Some("2999-01-01T00:00:00Z".into()),
+        ..fresh(99.0)
+    };
+    assert_eq!(policy::assess(Some(&r), &cfg, NOW).state, State::Hot);
+    r.resets_at = Some("2000-01-01T00:00:00Z".into());
+    assert_eq!(policy::assess(Some(&r), &cfg, NOW).state, State::Unknown);
+}
+
+#[test]
+fn very_old_cool_reading_is_unknown() {
+    let cfg = Config::default();
+    let r = Reading { fetched_at: Some(NOW - cfg.stale_s - 60.0), ..fresh(40.0) };
+    assert_eq!(policy::assess(Some(&r), &cfg, NOW).state, State::Unknown);
+}
+
+#[test]
+fn reset_window_counts_as_empty() {
+    let r = Reading { resets_at: Some("2000-01-01T00:00:00Z".into()), ..fresh(99.0) };
+    assert_eq!(policy::assess(Some(&r), &Config::default(), NOW).state, State::Cool);
+}
+
+#[test]
+fn python_style_timestamps_parse() {
+    let r = Reading { resets_at: Some("2999-12-06T16:20:00.041404+00:00".into()), ..fresh(99.0) };
+    let a = policy::assess(Some(&r), &Config::default(), NOW);
+    assert_eq!(a.state, State::Hot);
+    assert!(usage::parse_time(a.resets_at.as_deref()).is_some());
+}
+
+#[test]
+fn no_reading_is_unknown() {
+    assert_eq!(policy::assess(None, &Config::default(), NOW).state, State::Unknown);
+}
+
+// ------------------------------------------------------------------ pick
+
+#[test]
+fn stay_when_cool() {
+    let mut e = Env::new();
+    let w = e.account("work", None, None);
+    e.reading(&w, 40.0, None, 0.0);
+    assert_eq!(policy::pick(&e.cfg, &e.ctx, "work", true).action, Action::Stay);
+}
+
+#[test]
+fn switch_to_coolest_allowed_account() {
+    let mut e = Env::new();
+    let w = e.account("work", None, None);
+    let p = e.account("personal", None, Some("pp"));
+    let q = e.account("third", None, None);
+    e.reading(&w, 95.0, None, 0.0);
+    e.reading(&p, 30.0, None, 0.0);
+    e.reading(&q, 10.0, None, 0.0);
+    e.failover(&[("work", &["personal"])]); // third is not allowed
+    let d = policy::pick(&e.cfg, &e.ctx, "work", true);
+    assert_eq!((d.action, d.target.as_deref(), d.t3_provider.as_deref()), (Action::Switch, Some("personal"), Some("pp")));
+}
+
+#[test]
+fn nap_without_failover() {
+    let mut e = Env::new();
+    let w = e.account("work", None, None);
+    e.reading(&w, 95.0, Some("2999-01-01T00:00:00Z"), 0.0);
+    let d = policy::pick(&e.cfg, &e.ctx, "work", true);
+    assert_eq!(d.action, Action::Nap);
+    assert!(d.reason.contains("no failover"));
+}
+
+#[test]
+fn nap_when_every_target_is_hot() {
+    let mut e = Env::new();
+    let w = e.account("work", None, None);
+    let p = e.account("personal", None, None);
+    e.reading(&w, 95.0, None, 0.0);
+    e.reading(&p, 90.0, None, 0.0);
+    e.failover(&[("work", &["personal"])]);
+    assert_eq!(policy::pick(&e.cfg, &e.ctx, "work", true).action, Action::Nap);
+}
+
+#[test]
+fn same_login_in_another_folder_is_never_a_target() {
+    let mut e = Env::new();
+    let w = e.account("work", None, None);
+    e.account("alias", Some("uuid-work"), None);
+    e.reading(&w, 95.0, None, 0.0);
+    e.failover(&[("work", &["alias"])]);
+    assert_eq!(policy::pick(&e.cfg, &e.ctx, "work", true).action, Action::Nap);
+}
+
+#[test]
+fn manual_reading_wins_over_endpoint() {
+    let mut e = Env::new();
+    let w = e.account("work", None, None);
+    let p = e.account("personal", None, None);
+    e.reading(&p, 10.0, None, 0.0);
+    usage::set_manual(&w, &e.ctx, 100.0, None, 30.0);
+    e.failover(&[("work", &["personal"])]);
+    // network is off in tests, so a pass here also proves no fetch was needed
+    assert_eq!(policy::pick(&e.cfg, &e.ctx, "work", true).action, Action::Switch);
+}
+
+// ------------------------------------------------------------------ resume time
+
+#[test]
+fn wakes_at_the_first_reset_of_any_usable_account() {
+    let mut e = Env::new();
+    let w = e.account("work", None, None);
+    let p = e.account("personal", None, None);
+    e.reading(&w, 97.0, Some("2999-01-01T12:00:00Z"), 0.0);
+    e.reading(&p, 97.0, Some("2999-01-01T09:00:00Z"), 0.0);
+    e.failover(&[("work", &["personal"])]);
+    assert_eq!(policy::pick(&e.cfg, &e.ctx, "work", true).resume_at.as_deref(), Some("2999-01-01T09:03:00Z"));
+}
+
+#[test]
+fn unknown_reset_waits_one_hour() {
+    assert_eq!(policy::resume_time(&[None], 1_000_000_000.0), "2001-09-09T02:46:40Z");
+}
+
+#[test]
+fn manual_reading_resets_when_it_expires() {
+    let mut e = Env::new();
+    let w = e.account("work", None, None);
+    usage::set_manual(&w, &e.ctx, 100.0, None, 30.0);
+    let d = policy::pick(&e.cfg, &e.ctx, "work", true);
+    assert_eq!(d.action, Action::Nap);
+    let delta = usage::ts_secs(d.resume_at.as_deref()) - NOW;
+    assert!((32.0 * 60.0..=34.0 * 60.0).contains(&delta), "{delta}");
+}
+
+// ------------------------------------------------------------------ hooks
+
+fn hook_env() -> (Env, Account, Account) {
+    let mut e = Env::new();
+    let w = e.account("work", None, Some("claudeAgent"));
+    let p = e.account("personal", None, Some("claudeAgent_personal"));
+    e.failover(&[("work", &["personal"]), ("personal", &["work"])]);
+    e.ctx.claude_config_dir = Some(w.config_dir.to_string_lossy().into());
+    (e, w, p)
+}
+
+fn text(o: &Option<Value>, k: &str) -> String {
+    o.as_ref().and_then(|v| v.get(k)).and_then(Value::as_str).unwrap_or("").to_string()
+}
+
+#[test]
+fn agent_denied_under_t3_when_hot() {
+    let (mut e, w, p) = hook_env();
+    e.ctx.under_t3 = true;
+    e.reading(&w, 95.0, None, 0.0);
+    e.reading(&p, 20.0, None, 0.0);
+    let o = e.hook("pretool", json!({"tool_name": "Agent", "tool_input": {}}));
+    assert_eq!(text(&o, "permissionDecision"), "deny");
+    assert!(text(&o, "permissionDecisionReason").contains("\"claudeAgent_personal\""));
+}
+
+#[test]
+fn agent_only_warned_outside_t3() {
+    let (e, w, p) = hook_env();
+    e.reading(&w, 95.0, None, 0.0);
+    e.reading(&p, 20.0, None, 0.0);
+    let o = e.hook("pretool", json!({"tool_name": "Agent", "tool_input": {}}));
+    assert!(o.as_ref().unwrap().get("permissionDecision").is_none());
+    assert!(text(&o, "additionalContext").contains("personal"));
+}
+
+#[test]
+fn agent_allowed_when_cool() {
+    let (mut e, w, _) = hook_env();
+    e.ctx.under_t3 = true;
+    e.reading(&w, 20.0, None, 0.0);
+    assert!(e.hook("pretool", json!({"tool_name": "Agent", "tool_input": {}})).is_none());
+}
+
+#[test]
+fn delegate_to_hot_provider_is_redirected() {
+    let (e, w, p) = hook_env();
+    e.reading(&w, 20.0, None, 0.0);
+    e.reading(&p, 95.0, None, 0.0);
+    let o = e.hook("pretool", json!({"tool_name": "mcp__t3-code__delegate_task",
+        "tool_input": {"target": {"providerInstanceId": "claudeAgent_personal"}}}));
+    assert_eq!(text(&o, "permissionDecision"), "deny");
+    assert!(text(&o, "permissionDecisionReason").contains("\"claudeAgent\""));
+}
+
+#[test]
+fn delegate_without_target_inherits_current_account() {
+    let (e, w, p) = hook_env();
+    e.reading(&w, 95.0, None, 0.0);
+    e.reading(&p, 20.0, None, 0.0);
+    let o = e.hook("pretool", json!({"tool_name": "mcp__t3-code__delegate_task", "tool_input": {"task": "x"}}));
+    assert_eq!(text(&o, "permissionDecision"), "deny");
+}
+
+#[test]
+fn delegate_to_unknown_provider_is_allowed() {
+    let (e, w, _) = hook_env();
+    e.reading(&w, 95.0, None, 0.0);
+    assert!(e.hook("pretool", json!({"tool_name": "mcp__t3-code__delegate_task",
+        "tool_input": {"target": {"providerInstanceId": "pi"}}})).is_none());
+}
+
+#[test]
+fn unconfigured_folder_with_same_login_maps_to_the_account() {
+    let (mut e, _, _) = hook_env();
+    let alias = e.ctx.home.join(".claude-alias");
+    std::fs::create_dir_all(&alias).unwrap();
+    std::fs::write(alias.join(".claude.json"), json!({"oauthAccount": {"accountUuid": "uuid-work"}}).to_string()).unwrap();
+    e.ctx.claude_config_dir = Some(alias.to_string_lossy().into());
+    assert_eq!(accounts::current(&e.cfg, &e.ctx).unwrap().name, "work");
+}
+
+#[test]
+fn nap_protocol_once_then_short_reminders() {
+    let (mut e, w, _) = hook_env();
+    e.cfg.failover.clear();
+    e.reading(&w, 97.0, Some("2999-01-01T10:00:00Z"), 0.0);
+    let ev = json!({"session_id": "s1", "cwd": "/x"});
+    let first = text(&e.hook("prompt", ev.clone()), "additionalContext");
+    assert!(first.contains("PAUSE"));
+    assert!(first.contains("CronCreate")); // not under T3
+    assert!(first.contains(&e.ctx.state_dir.join("checkpoints/s1.md").to_string_lossy().to_string()));
+    assert!(text(&e.hook("prompt", ev.clone()), "additionalContext").contains("Usage pause until"));
+    assert!(e.hook("post", ev).is_none()); // quiet between prompts
+}
+
+#[test]
+fn nap_under_t3_uses_schedule_task_at_the_reset_time() {
+    let (mut e, w, _) = hook_env();
+    e.ctx.under_t3 = true;
+    e.cfg.failover.clear();
+    e.reading(&w, 97.0, Some("2999-01-01T10:00:00Z"), 0.0);
+    let t = text(&e.hook("post", json!({"session_id": "s2"})), "additionalContext");
+    assert!(t.contains("schedule_task"));
+    assert!(t.contains("\"runAt\": \"2999-01-01T10:03:00Z\""), "{t}");
+}
+
+#[test]
+fn no_nap_when_delegation_is_possible() {
+    let (mut e, w, p) = hook_env();
+    e.ctx.under_t3 = true;
+    e.reading(&w, 97.0, None, 0.0);
+    e.reading(&p, 10.0, None, 0.0);
+    let t = text(&e.hook("prompt", json!({"session_id": "s3"})), "additionalContext");
+    assert!(!t.contains("PAUSE"));
+    assert!(t.contains("delegate_task"));
+    assert!(e.hook("post", json!({"session_id": "s3"})).is_none());
+}
+
+#[test]
+fn failed_tool_call_gets_the_nap_under_its_own_event_name() {
+    let (mut e, w, _) = hook_env();
+    e.cfg.failover.clear();
+    e.reading(&w, 97.0, Some("2999-01-01T10:00:00Z"), 0.0);
+    let o = e.hook("post", json!({"session_id": "s5", "hook_event_name": "PostToolUseFailure"}));
+    assert!(text(&o, "additionalContext").contains("PAUSE"));
+    assert_eq!(text(&o, "hookEventName"), "PostToolUseFailure");
+}
+
+#[test]
+fn nap_record_is_cleared_when_room_returns() {
+    let (mut e, w, _) = hook_env();
+    e.cfg.failover.clear();
+    e.reading(&w, 97.0, Some("2999-01-01T10:00:00Z"), 0.0);
+    e.hook("prompt", json!({"session_id": "s4"}));
+    let rec = e.ctx.state_dir.join("naps/s4.json");
+    assert!(rec.exists());
+    e.reading(&w, 20.0, None, 0.0);
+    assert!(e.hook("post", json!({"session_id": "s4"})).is_none());
+    assert!(!rec.exists());
+}
+
+#[test]
+fn clear_due_removes_only_past_naps() {
+    let (mut e, w, _) = hook_env();
+    e.cfg.failover.clear();
+    e.reading(&w, 97.0, Some("2999-01-01T10:00:00Z"), 0.0);
+    e.hook("prompt", json!({"session_id": "future"}));
+    let past = e.ctx.state_dir.join("naps/past.json");
+    std::fs::write(&past, json!({"session_id": "past", "account": "work", "checkpoint": "x",
+        "resume_at": "2000-01-01T00:00:00Z", "reason": "", "harness": "t3", "announced_at": 0.0,
+        "cwd": null, "transcript_path": null}).to_string()).unwrap();
+    assert_eq!(nap::clear_due(&e.ctx), 1);
+    assert!(!past.exists());
+    assert!(e.ctx.state_dir.join("naps/future.json").exists());
+}
+
+// ------------------------------------------------------------------ install
+
+#[test]
+fn install_is_idempotent_and_uninstall_keeps_other_hooks() {
+    let d = tmpdir();
+    let other = json!({"matcher": "Bash", "hooks": [{"type": "command", "command": "mine"}]});
+    std::fs::write(d.join("settings.json"), json!({"hooks": {"PreToolUse": [other.clone()]}, "x": 1}).to_string()).unwrap();
+    let exe = PathBuf::from("/usr/local/bin/baton");
+    install::apply(&d, &exe, false, NOW).unwrap();
+    install::apply(&d, &exe, false, NOW).unwrap();
+    let s: Value = serde_json::from_str(&std::fs::read_to_string(d.join("settings.json")).unwrap()).unwrap();
+    assert_eq!(s["hooks"]["PreToolUse"].as_array().unwrap().len(), 2);
+    assert_eq!(s["hooks"]["UserPromptSubmit"].as_array().unwrap().len(), 1);
+    assert_eq!(s["hooks"]["PostToolUseFailure"].as_array().unwrap().len(), 1);
+    install::apply(&d, &exe, true, NOW).unwrap();
+    let s: Value = serde_json::from_str(&std::fs::read_to_string(d.join("settings.json")).unwrap()).unwrap();
+    assert_eq!(s, json!({"hooks": {"PreToolUse": [other]}, "x": 1}));
+}
+
+#[test]
+fn install_replaces_python_entries() {
+    let d = tmpdir();
+    let py = json!({"hooks": [{"type": "command", "command": "/x/baton hook post # claude-baton"}]});
+    std::fs::write(d.join("settings.json"), json!({"hooks": {"PostToolUse": [py]}}).to_string()).unwrap();
+    install::apply(&d, &PathBuf::from("/new/baton"), false, NOW).unwrap();
+    let text = std::fs::read_to_string(d.join("settings.json")).unwrap();
+    assert!(!text.contains("/x/baton"));
+    assert!(text.contains("/new/baton hook post"));
+}
+
+#[test]
+fn install_writes_through_a_symlink() {
+    let d = tmpdir();
+    let shared = d.join("shared.json");
+    std::fs::write(&shared, "{}").unwrap();
+    std::fs::create_dir_all(d.join("a")).unwrap();
+    std::os::unix::fs::symlink(&shared, d.join("a/settings.json")).unwrap();
+    install::apply(&d.join("a"), &PathBuf::from("/b/baton"), false, NOW).unwrap();
+    assert!(std::fs::symlink_metadata(d.join("a/settings.json")).unwrap().file_type().is_symlink());
+    assert!(std::fs::read_to_string(&shared).unwrap().contains("claude-baton"));
+}
+
+#[test]
+fn hook_error_is_logged_not_raised() {
+    // A config file that is not valid JSON must not break the hook.
+    let e = Env::new();
+    std::fs::write(&e.ctx.config_path, "{not json").unwrap();
+    assert_eq!(hook::main_with_input("post", &e.ctx, "{}"), 0);
+    assert!(std::fs::read_to_string(e.ctx.state_dir.join("hook.log")).unwrap().contains("post"));
+    let _ = &e.tmp;
+}

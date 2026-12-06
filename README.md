@@ -22,10 +22,10 @@ The adapters in this repository:
 
 ## Install
 
-You need Python 3.9 or later. claude-baton has no dependencies.
+claude-baton is a single binary with no runtime dependencies. It has its own TLS, so it does not depend on the system's OpenSSL. To build it, you need Rust 1.89 or later.
 
 ```sh
-uv tool install git+https://github.com/<owner>/claude-baton   # or: pipx install ...
+cargo install --git https://github.com/<owner>/claude-baton --root ~/.local   # puts baton in ~/.local/bin
 baton init                     # shows the accounts it found
 baton init --write --failover  # saves them and lets each account hand work to the others
 baton status                   # reads real usage for every account
@@ -103,11 +103,14 @@ baton naps [--json] [--clear-due]        # paused sessions; --clear-due deletes 
 - claude-baton reads access tokens and never refreshes them. A refresh rotates a token that a running Claude Code session owns. An account that sat idle until its token expired shows as unknown until you use it again.
 - A running session keeps its account. Only new subagents, delegated tasks and new conversations move.
 - On macOS, tokens are read from the login keychain. On other systems they come from `<config_dir>/.credentials.json`.
-- The PostToolUse hook runs after every tool call and adds about 0.1 seconds to each call.
+- The PostToolUse hook runs after every tool call. Each run takes about 10 ms on macOS. About 8 ms of that is the cost of starting any process.
 - If the hook fails for any reason, it lets the call through and writes the error to `~/.cache/claude-baton/hook.log`.
 
 ## Develop
 
 ```sh
-python3 -m unittest discover -s tests
+cargo test                         # unit tests, each in its own temporary home
+cargo build --release              # target/release/baton
 ```
+
+Version 0.1 was written in Python. It is in the git history at commit `7fb8b48`. The Rust version keeps its commands, files and hook output, so the two can share one state folder.
