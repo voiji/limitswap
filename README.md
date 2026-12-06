@@ -148,3 +148,7 @@ The workflow then builds the four binaries and creates the GitHub release. It al
 To see the artifacts without publishing, run `dist build --artifacts=all`. The files go to `target/distrib/`.
 
 Version 0.1 was written in Python. It is in the git history at commit `7fb8b48`. The Rust version keeps its commands, files and hook output, so the two can share one state folder.
+
+## Credits
+
+The usage endpoint request and the parsing of its response come from [claude-powernap](https://github.com/asiagenawi/claude-powernap) by asiagenawi, under the MIT license. The full notice is in `THIRD-PARTY-NOTICES`.

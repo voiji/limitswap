@@ -65,6 +65,8 @@ pub fn save(ctx: &Ctx, uuid: &str, r: &Reading) -> std::io::Result<()> {
     write_atomic(&path(ctx, uuid, "json"), &serde_json::to_string_pretty(r)?)
 }
 
+// The endpoint request and this parser are adapted from claude-powernap
+// (MIT, Copyright (c) 2026 asiagenawi). See THIRD-PARTY-NOTICES.
 /// Endpoint JSON -> the four numbers baton uses.
 pub fn parse(body: &Value) -> Reading {
     let mut r = Reading::default();

@@ -14,6 +14,8 @@ tap = "wporoslo/homebrew-tap"
 # npm package name: the unscoped "claude-baton" belongs to another project
 npm-scope = "@wporoslo"
 publish-jobs = ["homebrew", "npm"]
+# Ship the powernap MIT notice next to the binary (MIT requires it)
+include = ["THIRD-PARTY-NOTICES"]
 # Do not guess a path for the shell installer: install where other user tools live
 install-path = ["$XDG_BIN_HOME/", "~/.local/bin"]
 # Target platforms to build apps for (Rust target-triple syntax)
