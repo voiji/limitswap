@@ -5,6 +5,10 @@ edition = "2024"
 description = "Hand Claude Code work to another account before one hits its usage limit"
 license = "MIT"
 readme = "README.md"
+repository = "https://github.com/wporoslo/claude-baton"
+homepage = "https://github.com/wporoslo/claude-baton"
+keywords = ["claude", "claude-code", "cli", "usage-limits"]
+categories = ["command-line-utilities"]
 
 [[bin]]
 name = "baton"
@@ -23,3 +27,8 @@ ureq = "3.6.0"
 lto = true
 codegen-units = 1
 strip = true
+
+# The profile that 'dist' will build with
+[profile.dist]
+inherits = "release"
+lto = "thin"

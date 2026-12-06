@@ -81,8 +81,15 @@ pub fn apply(config_dir: &Path, exe: &Path, uninstall: bool, now: f64) -> std::i
 }
 
 pub fn run(ctx: &Ctx, dirs: &[PathBuf], uninstall: bool) -> std::io::Result<()> {
-    let exe = std::env::current_exe()?;
-    let exe = std::fs::canonicalize(&exe).unwrap_or(exe);
+    let exe = stable_exe(&std::env::current_exe()?, std::env::var_os("PATH"));
+    if !uninstall && is_temporary(&std::fs::canonicalize(&exe).unwrap_or(exe.clone())) {
+        return Err(std::io::Error::other(format!(
+            "{} is a temporary copy (npx or a build folder). Hooks must point to a binary that stays. \
+             Install baton first (for example `npm install -g @wporoslo/claude-baton` or \
+             `brew install wporoslo/tap/claude-baton`), then run `baton install-hooks` again.",
+            exe.display()
+        )));
+    }
     let mut seen = HashSet::new();
     for d in dirs {
         let d = expand(&ctx.home, &d.to_string_lossy());
@@ -94,4 +101,26 @@ pub fn run(ctx: &Ctx, dirs: &[PathBuf], uninstall: bool) -> std::io::Result<()> 
         println!("{} {}", if uninstall { "removed from" } else { "installed in" }, path.display());
     }
     Ok(())
+}
+
+/// A binary that will not stay where it is: an npx cache, or a cargo build
+/// folder. Hooks that point there break when the cache is cleaned.
+pub fn is_temporary(exe: &Path) -> bool {
+    let p = exe.to_string_lossy();
+    p.contains("/_npx/") || p.contains("/target/debug/") || p.contains("/target/release/")
+}
+
+/// The path the hooks should call. A `baton` on PATH that is the same file as
+/// the running binary wins over the binary's resolved path: Homebrew links
+/// /opt/homebrew/bin/baton to a versioned Cellar folder that an upgrade
+/// deletes, so the resolved path would break every hook after `brew upgrade`.
+pub fn stable_exe(current: &Path, path_var: Option<std::ffi::OsString>) -> PathBuf {
+    let real = std::fs::canonicalize(current).unwrap_or(current.to_path_buf());
+    for dir in path_var.iter().flat_map(std::env::split_paths) {
+        let candidate = dir.join("baton");
+        if std::fs::canonicalize(&candidate).is_ok_and(|c| c == real) {
+            return candidate;
+        }
+    }
+    real
 }

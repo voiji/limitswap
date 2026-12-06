@@ -22,10 +22,23 @@ The adapters in this repository:
 
 ## Install
 
-claude-baton is a single binary with no runtime dependencies. It has its own TLS, so it does not depend on the system's OpenSSL. To build it, you need Rust 1.89 or later.
+claude-baton is a single binary named `baton`, with no runtime dependencies. It has its own TLS, so it does not depend on the system's OpenSSL. Release builds exist for macOS (Apple silicon and Intel) and Linux (x86-64 and ARM64). Windows is not supported.
+
+Choose one way to install it:
+
+| Method | Command | Notes |
+|---|---|---|
+| Homebrew | `brew install wporoslo/tap/claude-baton` | Updates with `brew upgrade`. |
+| npm | `npm install -g @wporoslo/claude-baton` | Downloads the binary for your platform. Needs Node 14.18 or later. |
+| Shell script | `curl --proto '=https' --tlsv1.2 -LsSf https://github.com/wporoslo/claude-baton/releases/latest/download/claude-baton-installer.sh \| sh` | Installs to `$XDG_BIN_HOME` or `~/.local/bin`. |
+| Cargo | `cargo install --git https://github.com/wporoslo/claude-baton --root ~/.local` | Builds on your machine. Needs Rust 1.89 or later. |
+| From source | `git clone https://github.com/wporoslo/claude-baton && cd claude-baton && cargo build --release` | Then copy `target/release/baton` to a folder on your `PATH`. |
+
+You can try commands with `npx @wporoslo/claude-baton status` before you install. Do not install the hooks from npx: npx runs a temporary copy, and the hooks need a binary that stays. `baton install-hooks` refuses a temporary copy and tells you what to do.
+
+Then set it up:
 
 ```sh
-cargo install --git https://github.com/<owner>/claude-baton --root ~/.local   # puts baton in ~/.local/bin
 baton init                     # shows the accounts it found
 baton init --write --failover  # saves them and lets each account hand work to the others
 baton status                   # reads real usage for every account
@@ -111,6 +124,27 @@ baton naps [--json] [--clear-due]        # paused sessions; --clear-due deletes 
 ```sh
 cargo test                         # unit tests, each in its own temporary home
 cargo build --release              # target/release/baton
+tests/parity.sh                    # compare with the Python version from git history
 ```
+
+### Release
+
+[dist](https://github.com/axodotdev/cargo-dist) builds and publishes releases. The configuration is in `dist-workspace.toml`, and the workflow is in `.github/workflows/release.yml`.
+
+Before the first release, set up these things once:
+
+1. Create the GitHub repository `wporoslo/claude-baton` and push this repository to it.
+2. Create the tap repository `wporoslo/homebrew-tap`.
+3. Add two repository secrets. `HOMEBREW_TAP_TOKEN` is a GitHub token that can push to the tap. `NPM_TOKEN` is an npm automation token for the `@wporoslo` scope.
+
+To release a version, set it in `Cargo.toml`, commit, and push a tag:
+
+```sh
+git tag v0.2.0 && git push origin v0.2.0
+```
+
+The workflow then builds the four binaries and creates the GitHub release. It also updates the Homebrew formula and publishes the npm package.
+
+To see the artifacts without publishing, run `dist build --artifacts=all`. The files go to `target/distrib/`.
 
 Version 0.1 was written in Python. It is in the git history at commit `7fb8b48`. The Rust version keeps its commands, files and hook output, so the two can share one state folder.

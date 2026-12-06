@@ -478,3 +478,26 @@ fn hook_error_is_logged_not_raised() {
     assert!(std::fs::read_to_string(e.ctx.state_dir.join("hook.log")).unwrap().contains("post"));
     let _ = &e.tmp;
 }
+
+#[test]
+fn hooks_refuse_temporary_binaries() {
+    assert!(install::is_temporary(&PathBuf::from("/Users/a/.npm/_npx/1a2b/node_modules/@wporoslo/claude-baton/node_modules/.bin_real/baton")));
+    assert!(install::is_temporary(&PathBuf::from("/src/claude-baton/target/release/baton")));
+    assert!(!install::is_temporary(&PathBuf::from("/Users/a/.local/bin/baton")));
+    assert!(!install::is_temporary(&PathBuf::from("/opt/homebrew/Cellar/claude-baton/0.2.0/bin/baton")));
+    assert!(!install::is_temporary(&PathBuf::from("/usr/local/lib/node_modules/@wporoslo/claude-baton/node_modules/.bin_real/baton")));
+}
+
+#[test]
+fn hooks_use_the_path_link_not_the_versioned_folder() {
+    let d = tmpdir();
+    let cellar = d.join("Cellar/claude-baton/0.2.0/bin");
+    std::fs::create_dir_all(&cellar).unwrap();
+    std::fs::write(cellar.join("baton"), "").unwrap();
+    std::fs::create_dir_all(d.join("bin")).unwrap();
+    std::os::unix::fs::symlink(cellar.join("baton"), d.join("bin/baton")).unwrap();
+    let path = std::env::join_paths([d.join("elsewhere"), d.join("bin")]).unwrap();
+    assert_eq!(install::stable_exe(&cellar.join("baton"), Some(path)), d.join("bin/baton"));
+    // Not on PATH: fall back to the binary's own resolved path.
+    assert_eq!(install::stable_exe(&cellar.join("baton"), None), cellar.join("baton"));
+}
