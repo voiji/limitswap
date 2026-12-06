@@ -149,7 +149,7 @@ To see the artifacts without publishing, run `dist build --artifacts=all`. The f
 
 ### History
 
-Before version 0.3, the tool was called claude-baton and the command was `baton`. Version 0.1 was written in Python. It is in the git history at commit `7fb8b48`. The Rust version keeps its commands, file formats and hook output.
+Before version 0.3, the tool was called claude-baton and the command was `baton`. Version 0.1 was written in Python. It is in the git history at the tag `v0.1-python`. The Rust version keeps its commands, file formats and hook output.
 
 If you used claude-baton, install limitswap and run `limitswap install-hooks` once. It removes the old `baton` hooks. On its first run, limitswap moves `~/.config/claude-baton` and `~/.cache/claude-baton` to the new folder names, if the new folders do not exist yet. The environment variables now start with `LIMITSWAP_` instead of `BATON_`.
 

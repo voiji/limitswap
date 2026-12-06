@@ -4,7 +4,7 @@
 # home, so side effects cannot leak between runs.
 #
 # Use: tests/parity.sh
-#   LIMITSWAP_PY_REF  git commit that holds the Python version (default 7fb8b48)
+#   LIMITSWAP_PY_REF  git commit that holds the Python version (default v0.1-python)
 #   LIMITSWAP_PY      Python interpreter (default: the python3 on PATH)
 set -euo pipefail
 ROOT="$(cd "$(dirname "$0")/.." && pwd)"
@@ -17,7 +17,7 @@ FAIL=0
 # The Python version, unpacked from git history.
 PY_SRC="$WORK/python"
 mkdir -p "$PY_SRC"
-git -C "$ROOT" archive "${LIMITSWAP_PY_REF:-7fb8b48}" baton | tar -x -C "$PY_SRC"
+git -C "$ROOT" archive "${LIMITSWAP_PY_REF:-v0.1-python}" baton | tar -x -C "$PY_SRC"
 # A Python that does not depend on HOME (an asdf shim does, and HOME changes below).
 PY="${LIMITSWAP_PY:-$(python3 -c 'import sys;print(sys.executable)')}"
 
