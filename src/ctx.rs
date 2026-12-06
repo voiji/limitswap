@@ -1,4 +1,4 @@
-//! Everything baton reads from the outside world, gathered in one place.
+//! Everything limitswap reads from the outside world, gathered in one place.
 //!
 //! The Python version read environment variables and the clock wherever it
 //! needed them. Here `main` builds one `Ctx` and passes it down, so a test can
@@ -35,17 +35,30 @@ impl Ctx {
     pub fn from_env() -> Ctx {
         let env = |k: &str| std::env::var(k).ok().filter(|v| !v.is_empty());
         let home = env("HOME").map(PathBuf::from).unwrap_or_else(|| PathBuf::from("/"));
+        migrate_legacy(&home);
         let path = |k: &str, default: PathBuf| env(k).map(|v| expand(&home, &v)).unwrap_or(default);
         Ctx {
-            config_path: path("BATON_CONFIG", home.join(".config/claude-baton/config.json")),
-            state_dir: path("BATON_STATE_DIR", home.join(".cache/claude-baton")),
-            t3_settings: path("BATON_T3_SETTINGS", home.join(".t3/userdata/settings.json")),
+            config_path: path("LIMITSWAP_CONFIG", home.join(".config/limitswap/config.json")),
+            state_dir: path("LIMITSWAP_STATE_DIR", home.join(".cache/limitswap")),
+            t3_settings: path("LIMITSWAP_T3_SETTINGS", home.join(".t3/userdata/settings.json")),
             claude_config_dir: env("CLAUDE_CONFIG_DIR"),
             under_t3: env("CLAUDE_CODE_ENTRYPOINT").as_deref() == Some("t3-code")
                 || env("T3CODE_THREAD_ID").is_some(),
             now: epoch_now(),
             network: true,
             home,
+        }
+    }
+}
+
+/// The tool was called claude-baton before 0.3. Move its config and state
+/// folders to the new names once, so an upgrade keeps accounts, readings and
+/// naps. Never overwrite: if the new folder exists, the old one is left alone.
+pub fn migrate_legacy(home: &std::path::Path) {
+    for (old, new) in [(".config/claude-baton", ".config/limitswap"), (".cache/claude-baton", ".cache/limitswap")] {
+        let (old, new) = (home.join(old), home.join(new));
+        if old.is_dir() && !new.exists() {
+            let _ = std::fs::rename(&old, &new);
         }
     }
 }

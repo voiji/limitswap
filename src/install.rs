@@ -1,7 +1,7 @@
-//! Add or remove the baton hooks in a Claude Code settings.json.
+//! Add or remove the limitswap hooks in a Claude Code settings.json.
 //!
-//! Each baton hook entry carries a marker comment, so uninstall removes only
-//! baton's entries and a second install replaces them instead of adding
+//! Each limitswap hook entry carries a marker comment, so uninstall removes only
+//! limitswap's entries and a second install replaces them instead of adding
 //! copies. Entries written by the Python version carry the same marker, so
 //! installing the Rust binary replaces them.
 
@@ -13,7 +13,10 @@ use crate::config::write_atomic;
 use crate::ctx::{Ctx, epoch_now, expand};
 use crate::policy::local_time;
 
-pub const MARKER: &str = "claude-baton";
+pub const MARKER: &str = "limitswap";
+/// Marker of hooks that claude-baton (the name before 0.3) installed.
+/// Install and uninstall remove these too, so an upgrade leaves no stale hooks.
+const LEGACY_MARKER: &str = "# claude-baton";
 
 const EVENTS: [(&str, Option<&str>, &str); 4] = [
     ("PreToolUse", Some("Agent|Task|mcp__t3-code__delegate_task"), "pretool"),
@@ -35,7 +38,7 @@ pub fn strip(settings: &mut Value) {
         let Some(groups) = hooks.get_mut(&event).and_then(Value::as_array_mut) else { continue };
         for g in groups.iter_mut() {
             if let Some(list) = g.get_mut("hooks").and_then(Value::as_array_mut) {
-                list.retain(|h| !h.get("command").and_then(Value::as_str).is_some_and(|c| c.contains(MARKER)));
+                list.retain(|h| !h.get("command").and_then(Value::as_str).is_some_and(|c| c.contains(MARKER) || c.contains(LEGACY_MARKER)));
             }
         }
         groups.retain(|g| g.get("hooks").and_then(Value::as_array).is_some_and(|l| !l.is_empty()));
@@ -55,7 +58,7 @@ pub fn apply(config_dir: &Path, exe: &Path, uninstall: bool, now: f64) -> std::i
     let mut settings: Value = match std::fs::read_to_string(&path) {
         Ok(text) => {
             let stamp = local_time(now, "%Y%m%d%H%M%S");
-            std::fs::write(path.with_file_name(format!("settings.json.baton-backup-{stamp}")), &text)?;
+            std::fs::write(path.with_file_name(format!("settings.json.limitswap-backup-{stamp}")), &text)?;
             serde_json::from_str(&text).map_err(std::io::Error::other)?
         }
         Err(_) => json!({}),
@@ -85,8 +88,8 @@ pub fn run(ctx: &Ctx, dirs: &[PathBuf], uninstall: bool) -> std::io::Result<()> 
     if !uninstall && is_temporary(&std::fs::canonicalize(&exe).unwrap_or(exe.clone())) {
         return Err(std::io::Error::other(format!(
             "{} is a temporary copy (npx or a build folder). Hooks must point to a binary that stays. \
-             Install baton first (for example `npm install -g @wporoslo/claude-baton` or \
-             `brew install wporoslo/tap/claude-baton`), then run `baton install-hooks` again.",
+             Install limitswap first (for example `npm install -g limitswap` or \
+             `brew install wporoslo/tap/limitswap`), then run `limitswap install-hooks` again.",
             exe.display()
         )));
     }
@@ -110,14 +113,14 @@ pub fn is_temporary(exe: &Path) -> bool {
     p.contains("/_npx/") || p.contains("/target/debug/") || p.contains("/target/release/")
 }
 
-/// The path the hooks should call. A `baton` on PATH that is the same file as
+/// The path the hooks should call. A `limitswap` on PATH that is the same file as
 /// the running binary wins over the binary's resolved path: Homebrew links
-/// /opt/homebrew/bin/baton to a versioned Cellar folder that an upgrade
+/// /opt/homebrew/bin/limitswap to a versioned Cellar folder that an upgrade
 /// deletes, so the resolved path would break every hook after `brew upgrade`.
 pub fn stable_exe(current: &Path, path_var: Option<std::ffi::OsString>) -> PathBuf {
     let real = std::fs::canonicalize(current).unwrap_or(current.to_path_buf());
     for dir in path_var.iter().flat_map(std::env::split_paths) {
-        let candidate = dir.join("baton");
+        let candidate = dir.join("limitswap");
         if std::fs::canonicalize(&candidate).is_ok_and(|c| c == real) {
             return candidate;
         }

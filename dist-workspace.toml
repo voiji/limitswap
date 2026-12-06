@@ -11,8 +11,6 @@ ci = "github"
 installers = ["shell", "homebrew", "npm"]
 # Homebrew formula goes to this tap repository on each release
 tap = "wporoslo/homebrew-tap"
-# npm package name: the unscoped "claude-baton" belongs to another project
-npm-scope = "@wporoslo"
 publish-jobs = ["homebrew", "npm"]
 # Ship the powernap MIT notice next to the binary (MIT requires it)
 include = ["THIRD-PARTY-NOTICES"]

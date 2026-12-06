@@ -1,8 +1,8 @@
 //! Configuration: which accounts exist, thresholds, and failover rules.
 //!
-//! Plain JSON at $BATON_CONFIG, or ~/.config/claude-baton/config.json.
-//! `baton init --write` writes a first version. Keys this version does not
-//! know are kept, so an older and a newer baton can share one file.
+//! Plain JSON at $LIMITSWAP_CONFIG, or ~/.config/limitswap/config.json.
+//! `limitswap init --write` writes a first version. Keys this version does not
+//! know are kept, so an older and a newer limitswap can share one file.
 
 use indexmap::IndexMap;
 use serde::{Deserialize, Serialize};

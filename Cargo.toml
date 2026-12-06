@@ -1,17 +1,17 @@
 [package]
-name = "claude-baton"
-version = "0.2.0"
+name = "limitswap"
+version = "0.3.0"
 edition = "2024"
 description = "Hand Claude Code work to another account before one hits its usage limit"
 license = "MIT"
 readme = "README.md"
-repository = "https://github.com/wporoslo/claude-baton"
-homepage = "https://github.com/wporoslo/claude-baton"
+repository = "https://github.com/wporoslo/limitswap"
+homepage = "https://github.com/wporoslo/limitswap"
 keywords = ["claude", "claude-code", "cli", "usage-limits"]
 categories = ["command-line-utilities"]
 
 [[bin]]
-name = "baton"
+name = "limitswap"
 path = "src/main.rs"
 
 [dependencies]

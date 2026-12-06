@@ -1,15 +1,15 @@
 #!/usr/bin/env bash
-# Run the Python version (from git history) and the Rust binary on the same
+# Run the Python version of claude-baton (from git history) and the Rust binary on the same
 # scenarios and compare their output. Each run gets its own copy of a fake
 # home, so side effects cannot leak between runs.
 #
 # Use: tests/parity.sh
-#   BATON_PY_REF  git commit that holds the Python version (default 7fb8b48)
-#   BATON_PY      Python interpreter (default: the python3 on PATH)
+#   LIMITSWAP_PY_REF  git commit that holds the Python version (default 7fb8b48)
+#   LIMITSWAP_PY      Python interpreter (default: the python3 on PATH)
 set -euo pipefail
 ROOT="$(cd "$(dirname "$0")/.." && pwd)"
 cargo build --release -q --manifest-path "$ROOT/Cargo.toml"
-RUST="$ROOT/target/release/baton"
+RUST="$ROOT/target/release/limitswap"
 WORK="$(mktemp -d)"
 trap 'rm -rf "$WORK"' EXIT
 FAIL=0
@@ -17,9 +17,9 @@ FAIL=0
 # The Python version, unpacked from git history.
 PY_SRC="$WORK/python"
 mkdir -p "$PY_SRC"
-git -C "$ROOT" archive "${BATON_PY_REF:-7fb8b48}" baton | tar -x -C "$PY_SRC"
+git -C "$ROOT" archive "${LIMITSWAP_PY_REF:-7fb8b48}" baton | tar -x -C "$PY_SRC"
 # A Python that does not depend on HOME (an asdf shim does, and HOME changes below).
-PY="${BATON_PY:-$(python3 -c 'import sys;print(sys.executable)')}"
+PY="${LIMITSWAP_PY:-$(python3 -c 'import sys;print(sys.executable)')}"
 
 # A fake home: two accounts with known UUIDs, a T3 settings file, a config.
 seed() { # <dir> <work_pct> <personal_pct> <failover: yes|no>
@@ -43,10 +43,14 @@ run() { # <py|rs> <scenario dir> <extra env...> -- <args...>
   local copy="$WORK/run-$impl"; rm -rf "$copy"; cp -R "$dir" "$copy"
   local cmd=("$RUST") cwd="$ROOT"
   [ "$impl" = py ] && cmd=("$PY" -m baton) && cwd="$PY_SRC"
+  # The Python version reads BATON_* and the Rust version reads LIMITSWAP_*.
+  # The Python messages say claude-baton: map that to the new name.
   # Clear this shell's T3 and Claude variables so they cannot leak into a run.
   (cd "$cwd" && env -u CLAUDE_CODE_ENTRYPOINT -u T3CODE_THREAD_ID -u CLAUDE_CONFIG_DIR \
     HOME="$copy/home" BATON_CONFIG="$copy/config.json" BATON_STATE_DIR="$copy/state" \
-    BATON_T3_SETTINGS="$copy/t3.json" "${envs[@]}" "${cmd[@]}" "$@" 2>/dev/null | sed "s#$copy#<DIR>#g") || true
+    BATON_T3_SETTINGS="$copy/t3.json" LIMITSWAP_CONFIG="$copy/config.json" \
+    LIMITSWAP_STATE_DIR="$copy/state" LIMITSWAP_T3_SETTINGS="$copy/t3.json" \
+    "${envs[@]}" "${cmd[@]}" "$@" 2>/dev/null | sed -e "s#$copy#<DIR>#g" -e 's#claude-baton#limitswap#g') || true
 }
 
 # Compare JSON by value: 95 and 95.0 are the same number to any reader.

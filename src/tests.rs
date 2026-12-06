@@ -19,7 +19,7 @@ static N: AtomicUsize = AtomicUsize::new(0);
 
 fn tmpdir() -> PathBuf {
     let d = std::env::temp_dir().join(format!(
-        "baton-test-{}-{}",
+        "limitswap-test-{}-{}",
         std::process::id(),
         N.fetch_add(1, Ordering::SeqCst)
     ));
@@ -434,7 +434,7 @@ fn install_is_idempotent_and_uninstall_keeps_other_hooks() {
     let d = tmpdir();
     let other = json!({"matcher": "Bash", "hooks": [{"type": "command", "command": "mine"}]});
     std::fs::write(d.join("settings.json"), json!({"hooks": {"PreToolUse": [other.clone()]}, "x": 1}).to_string()).unwrap();
-    let exe = PathBuf::from("/usr/local/bin/baton");
+    let exe = PathBuf::from("/usr/local/bin/limitswap");
     install::apply(&d, &exe, false, NOW).unwrap();
     install::apply(&d, &exe, false, NOW).unwrap();
     let s: Value = serde_json::from_str(&std::fs::read_to_string(d.join("settings.json")).unwrap()).unwrap();
@@ -447,14 +447,29 @@ fn install_is_idempotent_and_uninstall_keeps_other_hooks() {
 }
 
 #[test]
-fn install_replaces_python_entries() {
+fn install_replaces_claude_baton_entries() {
+    // Hooks from the old name (Python or Rust claude-baton) must go, not pile up.
     let d = tmpdir();
-    let py = json!({"hooks": [{"type": "command", "command": "/x/baton hook post # claude-baton"}]});
-    std::fs::write(d.join("settings.json"), json!({"hooks": {"PostToolUse": [py]}}).to_string()).unwrap();
-    install::apply(&d, &PathBuf::from("/new/baton"), false, NOW).unwrap();
+    let old = json!({"hooks": [{"type": "command", "command": "/x/baton hook post # claude-baton"}]});
+    std::fs::write(d.join("settings.json"), json!({"hooks": {"PostToolUse": [old]}}).to_string()).unwrap();
+    install::apply(&d, &PathBuf::from("/new/limitswap"), false, NOW).unwrap();
     let text = std::fs::read_to_string(d.join("settings.json")).unwrap();
-    assert!(!text.contains("/x/baton"));
-    assert!(text.contains("/new/baton hook post"));
+    assert!(!text.contains("claude-baton"));
+    assert!(text.contains("/new/limitswap hook post # limitswap"));
+}
+
+#[test]
+fn legacy_folders_move_once_and_never_overwrite() {
+    let home = tmpdir();
+    std::fs::create_dir_all(home.join(".config/claude-baton")).unwrap();
+    std::fs::write(home.join(".config/claude-baton/config.json"), "old").unwrap();
+    std::fs::create_dir_all(home.join(".cache/claude-baton")).unwrap();
+    std::fs::create_dir_all(home.join(".cache/limitswap")).unwrap();
+    crate::ctx::migrate_legacy(&home);
+    assert_eq!(std::fs::read_to_string(home.join(".config/limitswap/config.json")).unwrap(), "old");
+    assert!(!home.join(".config/claude-baton").exists());
+    // The new cache folder already existed, so the old one stays where it was.
+    assert!(home.join(".cache/claude-baton").exists());
 }
 
 #[test]
@@ -464,9 +479,9 @@ fn install_writes_through_a_symlink() {
     std::fs::write(&shared, "{}").unwrap();
     std::fs::create_dir_all(d.join("a")).unwrap();
     std::os::unix::fs::symlink(&shared, d.join("a/settings.json")).unwrap();
-    install::apply(&d.join("a"), &PathBuf::from("/b/baton"), false, NOW).unwrap();
+    install::apply(&d.join("a"), &PathBuf::from("/b/limitswap"), false, NOW).unwrap();
     assert!(std::fs::symlink_metadata(d.join("a/settings.json")).unwrap().file_type().is_symlink());
-    assert!(std::fs::read_to_string(&shared).unwrap().contains("claude-baton"));
+    assert!(std::fs::read_to_string(&shared).unwrap().contains("limitswap"));
 }
 
 #[test]
@@ -481,23 +496,23 @@ fn hook_error_is_logged_not_raised() {
 
 #[test]
 fn hooks_refuse_temporary_binaries() {
-    assert!(install::is_temporary(&PathBuf::from("/Users/a/.npm/_npx/1a2b/node_modules/@wporoslo/claude-baton/node_modules/.bin_real/baton")));
-    assert!(install::is_temporary(&PathBuf::from("/src/claude-baton/target/release/baton")));
-    assert!(!install::is_temporary(&PathBuf::from("/Users/a/.local/bin/baton")));
-    assert!(!install::is_temporary(&PathBuf::from("/opt/homebrew/Cellar/claude-baton/0.2.0/bin/baton")));
-    assert!(!install::is_temporary(&PathBuf::from("/usr/local/lib/node_modules/@wporoslo/claude-baton/node_modules/.bin_real/baton")));
+    assert!(install::is_temporary(&PathBuf::from("/Users/a/.npm/_npx/1a2b/node_modules/limitswap/node_modules/.bin_real/limitswap")));
+    assert!(install::is_temporary(&PathBuf::from("/src/limitswap/target/release/limitswap")));
+    assert!(!install::is_temporary(&PathBuf::from("/Users/a/.local/bin/limitswap")));
+    assert!(!install::is_temporary(&PathBuf::from("/opt/homebrew/Cellar/limitswap/0.2.0/bin/limitswap")));
+    assert!(!install::is_temporary(&PathBuf::from("/usr/local/lib/node_modules/limitswap/node_modules/.bin_real/limitswap")));
 }
 
 #[test]
 fn hooks_use_the_path_link_not_the_versioned_folder() {
     let d = tmpdir();
-    let cellar = d.join("Cellar/claude-baton/0.2.0/bin");
+    let cellar = d.join("Cellar/limitswap/0.2.0/bin");
     std::fs::create_dir_all(&cellar).unwrap();
-    std::fs::write(cellar.join("baton"), "").unwrap();
+    std::fs::write(cellar.join("limitswap"), "").unwrap();
     std::fs::create_dir_all(d.join("bin")).unwrap();
-    std::os::unix::fs::symlink(cellar.join("baton"), d.join("bin/baton")).unwrap();
+    std::os::unix::fs::symlink(cellar.join("limitswap"), d.join("bin/limitswap")).unwrap();
     let path = std::env::join_paths([d.join("elsewhere"), d.join("bin")]).unwrap();
-    assert_eq!(install::stable_exe(&cellar.join("baton"), Some(path)), d.join("bin/baton"));
+    assert_eq!(install::stable_exe(&cellar.join("limitswap"), Some(path)), d.join("bin/limitswap"));
     // Not on PATH: fall back to the binary's own resolved path.
-    assert_eq!(install::stable_exe(&cellar.join("baton"), None), cellar.join("baton"));
+    assert_eq!(install::stable_exe(&cellar.join("limitswap"), None), cellar.join("limitswap"));
 }

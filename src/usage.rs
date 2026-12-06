@@ -1,6 +1,6 @@
 //! Usage readings: one throttled endpoint call per account, shared through a file.
 //!
-//! Every reader (hooks, `baton status`, wrappers) goes through `reading()`.
+//! Every reader (hooks, `limitswap status`, wrappers) goes through `reading()`.
 //! Only one process calls the endpoint for an account at a time, and never
 //! more often than `poll_interval_s`. A failed call keeps the last good reading.
 
@@ -67,7 +67,7 @@ pub fn save(ctx: &Ctx, uuid: &str, r: &Reading) -> std::io::Result<()> {
 
 // The endpoint request and this parser are adapted from claude-powernap
 // (MIT, Copyright (c) 2026 asiagenawi). See THIRD-PARTY-NOTICES.
-/// Endpoint JSON -> the four numbers baton uses.
+/// Endpoint JSON -> the four numbers limitswap uses.
 pub fn parse(body: &Value) -> Reading {
     let mut r = Reading::default();
     for lim in body.get("limits").and_then(Value::as_array).into_iter().flatten() {
@@ -94,7 +94,7 @@ fn fetch(token: &str) -> Result<Reading, String> {
         .timeout_global(Some(Duration::from_secs(10)))
         // Ignore http(s)_proxy: a local debugging proxy breaks certificate checks.
         .proxy(None)
-        .user_agent(format!("claude-baton/{}", env!("CARGO_PKG_VERSION")))
+        .user_agent(format!("limitswap/{}", env!("CARGO_PKG_VERSION")))
         .build()
         .into();
     let body = agent

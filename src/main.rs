@@ -1,4 +1,4 @@
-//! baton: hand Claude work to another account before this one hits its limit.
+//! limitswap: hand Claude work to another account before this one hits its limit.
 
 mod accounts;
 mod config;
@@ -23,7 +23,7 @@ use ctx::Ctx;
 use policy::Action;
 
 #[derive(Parser)]
-#[command(name = "baton", version, about = "Hand Claude work to another account before this one hits its limit.")]
+#[command(name = "limitswap", version, about = "Hand Claude work to another account before this one hits its limit.")]
 struct Cli {
     #[command(subcommand)]
     cmd: Cmd,
@@ -91,7 +91,7 @@ enum Cmd {
         #[arg(value_parser = ["pretool", "post", "prompt"])]
         kind: String,
     },
-    /// Add the baton hooks to a Claude config folder's settings.json
+    /// Add the limitswap hooks to a Claude config folder's settings.json
     InstallHooks {
         /// Default: every configured account
         config_dirs: Vec<PathBuf>,
@@ -110,7 +110,7 @@ fn main() -> ExitCode {
     match run(cli.cmd, &ctx) {
         Ok(code) => ExitCode::from(code),
         Err(e) => {
-            eprintln!("baton: {e}");
+            eprintln!("limitswap: {e}");
             ExitCode::from(1)
         }
     }
@@ -173,7 +173,7 @@ fn run(cmd: Cmd, ctx: &Ctx) -> Result<u8, Box<dyn std::error::Error>> {
                 return Ok(0);
             }
             if rows.is_empty() {
-                println!("no accounts configured: run `baton init --write`");
+                println!("no accounts configured: run `limitswap init --write`");
             }
             for r in rows {
                 let num = |k: &str| r[k].as_f64().map(|v| format!("{}%", policy::fmt_g(v))).unwrap_or("-".into());
@@ -193,7 +193,7 @@ fn run(cmd: Cmd, ctx: &Ctx) -> Result<u8, Box<dyn std::error::Error>> {
                 None => accounts::current(&cfg, ctx).map(|a| a.name),
             });
             let Some(name) = name else {
-                eprintln!("baton: cannot tell which account this is; pass --account");
+                eprintln!("limitswap: cannot tell which account this is; pass --account");
                 return Ok(2);
             };
             let d = policy::pick(&cfg, ctx, &name, true);
@@ -209,7 +209,7 @@ fn run(cmd: Cmd, ctx: &Ctx) -> Result<u8, Box<dyn std::error::Error>> {
         }
         Cmd::Set { account, pct, weekly, minutes, clear } => {
             let Some(a) = accounts::by_name(&cfg, ctx, &account) else {
-                eprintln!("baton: no account '{account}'");
+                eprintln!("limitswap: no account '{account}'");
                 return Ok(2);
             };
             if clear {
@@ -255,7 +255,7 @@ fn run(cmd: Cmd, ctx: &Ctx) -> Result<u8, Box<dyn std::error::Error>> {
                 config_dirs
             };
             if dirs.is_empty() {
-                eprintln!("baton: no config folders given and none configured; run `baton init --write`");
+                eprintln!("limitswap: no config folders given and none configured; run `limitswap init --write`");
                 return Ok(2);
             }
             install::run(ctx, &dirs, uninstall)?;

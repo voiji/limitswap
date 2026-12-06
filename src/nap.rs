@@ -98,8 +98,8 @@ fn local(iso: &str, fmt: &str) -> String {
 
 pub fn resume_prompt(rec: &Record) -> String {
     format!(
-        "claude-baton: the usage pause is over. Read the checkpoint at {} and continue the work \
-         from where it left off. If claude-baton reports again that no account has room, follow \
+        "limitswap: the usage pause is over. Read the checkpoint at {} and continue the work \
+         from where it left off. If limitswap reports again that no account has room, follow \
          its instructions again.",
         rec.checkpoint
     )
@@ -129,7 +129,7 @@ pub fn long_text(rec: &Record) -> String {
     let stamp = local(&rec.resume_at, "%Y-%m-%d %H:%M %Z");
     [
         format!(
-            "[claude-baton] PAUSE: {}. No account can take the work, so pause until {stamp}.",
+            "[limitswap] PAUSE: {}. No account can take the work, so pause until {stamp}.",
             rec.reason
         ),
         "1. Finish or safely stop the current step. Do not start new work.".into(),
@@ -146,7 +146,7 @@ pub fn long_text(rec: &Record) -> String {
 
 pub fn short_text(rec: &Record) -> String {
     format!(
-        "[claude-baton] Usage pause until {} (checkpoint: {}). If the checkpoint and the scheduled \
+        "[limitswap] Usage pause until {} (checkpoint: {}). If the checkpoint and the scheduled \
          resume are done, end your turn now.",
         local(&rec.resume_at, "%H:%M %Z"),
         rec.checkpoint

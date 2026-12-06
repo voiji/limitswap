@@ -1,15 +1,15 @@
 //! Claude Code hook adapter.
 //!
-//!   baton hook pretool  (PreToolUse on Agent|Task|mcp__t3-code__delegate_task)
-//!   baton hook post     (PostToolUse and PostToolUseFailure on every tool;
+//!   limitswap hook pretool  (PreToolUse on Agent|Task|mcp__t3-code__delegate_task)
+//!   limitswap hook post     (PostToolUse and PostToolUseFailure on every tool;
 //!                        a failed call fires only the second)
-//!   baton hook prompt   (UserPromptSubmit)
+//!   limitswap hook prompt   (UserPromptSubmit)
 //!
 //! Under T3 Code, a hot account cannot start native subagents: the hook denies
 //! the call and names the T3 provider to use with delegate_task instead. When
 //! no account has room, the session gets the nap protocol (see nap.rs).
 //! Every handler returns the `hookSpecificOutput` object, or None to stay
-//! silent. Any error or panic lets the call through: a broken baton must
+//! silent. Any error or panic lets the call through: a broken limitswap must
 //! never block work.
 
 use serde_json::{Value, json};
@@ -54,7 +54,7 @@ pub fn pretool(event: &Value, cfg: &Config, ctx: &Ctx) -> Option<Value> {
             (Action::Switch, Some(provider)) if ctx.under_t3 => out("PreToolUse", json!({
                 "permissionDecision": "deny",
                 "permissionDecisionReason": format!(
-                    "[claude-baton] {}. Do not start subagents on this account now. Start this work \
+                    "[limitswap] {}. Do not start subagents on this account now. Start this work \
                      on the other account instead: call the T3 delegate_task tool with the same task \
                      text and target.providerInstanceId = \"{provider}\" (mode \"wait\" if you need \
                      the result in this turn). If delegate_task is not available, tell the user.",
@@ -63,7 +63,7 @@ pub fn pretool(event: &Value, cfg: &Config, ctx: &Ctx) -> Option<Value> {
             (Action::Switch, _) => {
                 let target = d.target.as_deref().unwrap_or("another account");
                 out("PreToolUse", json!({ "additionalContext": format!(
-                    "[claude-baton] {}. This session cannot move to {target} by itself; tell the user \
+                    "[limitswap] {}. This session cannot move to {target} by itself; tell the user \
                      that new work should start in a {target} session.", d.reason) }))
             }
             _ => nap_or_clear(ctx, event, &d, "PreToolUse"),
@@ -76,14 +76,14 @@ pub fn pretool(event: &Value, cfg: &Config, ctx: &Ctx) -> Option<Value> {
             Some(i) => i.to_string(),
             None => providers.get(&accounts::current(cfg, ctx)?.name)?.clone(),
         };
-        // Not a Claude account baton knows (for example pi): allow.
+        // Not a Claude account limitswap knows (for example pi): allow.
         let name = providers.iter().find(|(_, p)| **p == inst)?.0.clone();
         let d = policy::pick(cfg, ctx, &name, true);
         return match (&d.action, &d.t3_provider) {
             (Action::Switch, Some(p)) if *p != inst => out("PreToolUse", json!({
                 "permissionDecision": "deny",
                 "permissionDecisionReason": format!(
-                    "[claude-baton] {}. Retry delegate_task with target.providerInstanceId = \"{p}\" \
+                    "[limitswap] {}. Retry delegate_task with target.providerInstanceId = \"{p}\" \
                      and the same task. Use a model that provider lists in orchestrator_capabilities.",
                     d.reason),
             })),
@@ -122,7 +122,7 @@ pub fn prompt(event: &Value, cfg: &Config, ctx: &Ctx) -> Option<Value> {
     match (&d.action, &d.t3_provider, &d.target) {
         (Action::Switch, Some(p), Some(t)) if ctx.under_t3 => out("UserPromptSubmit", json!({
             "additionalContext": format!(
-                "[claude-baton] {}. Start new subagent work on {t} with the T3 delegate_task tool, \
+                "[limitswap] {}. Start new subagent work on {t} with the T3 delegate_task tool, \
                  target.providerInstanceId = \"{p}\". Native subagents on this account are blocked \
                  until it cools down.", d.reason),
         })),

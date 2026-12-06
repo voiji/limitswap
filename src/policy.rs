@@ -142,7 +142,7 @@ pub fn pick(cfg: &Config, ctx: &Ctx, name: &str, refresh: bool) -> Decision {
 
 fn pick_inner(cfg: &Config, ctx: &Ctx, name: &str, refresh: bool) -> Decision {
     let Some(me) = accounts::by_name(cfg, ctx, name) else {
-        return Decision::stay(name, format!("account '{name}' is not in the baton configuration"));
+        return Decision::stay(name, format!("account '{name}' is not in the limitswap configuration"));
     };
     let mine = assess(usage::reading(&me, cfg, ctx, refresh, false).as_ref(), cfg, ctx.now);
     if mine.state != State::Hot {
@@ -254,7 +254,7 @@ fn fmt(a: &Assessment) -> String {
     if parts.is_empty() { "no data".into() } else { parts.join(", ") }
 }
 
-/// Python's `{:g}` for the numbers baton prints: 97.0 -> "97", 76.5 -> "76.5".
+/// Python's `{:g}` for the numbers limitswap prints: 97.0 -> "97", 76.5 -> "76.5".
 pub fn fmt_g(x: f64) -> String {
     if x.fract() == 0.0 && x.abs() < 1e15 { format!("{}", x as i64) } else { format!("{x}") }
 }
