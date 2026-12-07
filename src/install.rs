@@ -89,7 +89,7 @@ pub fn run(ctx: &Ctx, dirs: &[PathBuf], uninstall: bool) -> std::io::Result<()> 
         return Err(std::io::Error::other(format!(
             "{} is a temporary copy (npx or a build folder). Hooks must point to a binary that stays. \
              Install limitswap first (for example `npm install -g limitswap` or \
-             `brew install wporoslo/tap/limitswap`), then run `limitswap install-hooks` again.",
+             `brew install voiji/tap/limitswap`), then run `limitswap install-hooks` again.",
             exe.display()
         )));
     }

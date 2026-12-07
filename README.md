@@ -39,11 +39,11 @@ Choose one way to install it:
 
 | Method | Command | Notes |
 |---|---|---|
-| Homebrew | `brew install wporoslo/tap/limitswap` | Updates with `brew upgrade`. |
+| Homebrew | `brew install voiji/tap/limitswap` | Updates with `brew upgrade`. |
 | npm | `npm install -g limitswap` | Downloads the binary for your platform. Needs Node 14.18 or later. |
-| Shell script | `curl --proto '=https' --tlsv1.2 -LsSf https://github.com/wporoslo/limitswap/releases/latest/download/limitswap-installer.sh \| sh` | Installs to `$XDG_BIN_HOME` or `~/.local/bin`. |
-| Cargo | `cargo install --git https://github.com/wporoslo/limitswap --root ~/.local` | Builds on your machine. Needs Rust 1.89 or later. |
-| From source | `git clone https://github.com/wporoslo/limitswap && cd limitswap && cargo build --release` | Then copy `target/release/limitswap` to a folder on your `PATH`. |
+| Shell script | `curl --proto '=https' --tlsv1.2 -LsSf https://github.com/voiji/limitswap/releases/latest/download/limitswap-installer.sh \| sh` | Installs to `$XDG_BIN_HOME` or `~/.local/bin`. |
+| Cargo | `cargo install --git https://github.com/voiji/limitswap --root ~/.local` | Builds on your machine. Needs Rust 1.89 or later. |
+| From source | `git clone https://github.com/voiji/limitswap && cd limitswap && cargo build --release` | Then copy `target/release/limitswap` to a folder on your `PATH`. |
 
 You can try commands with `npx limitswap status` before you install. Do not install the hooks from npx: npx runs a temporary copy, and the hooks need a binary that stays. `limitswap install-hooks` refuses a temporary copy and tells you what to do.
 

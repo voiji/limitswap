@@ -10,7 +10,7 @@ ci = "github"
 # The installers to generate for each app
 installers = ["shell", "homebrew", "npm"]
 # Homebrew formula goes to this tap repository on each release
-tap = "wporoslo/homebrew-tap"
+tap = "voiji/homebrew-tap"
 publish-jobs = ["homebrew", "npm"]
 # Ship the powernap MIT notice next to the binary (MIT requires it)
 include = ["THIRD-PARTY-NOTICES"]
