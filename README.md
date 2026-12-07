@@ -14,11 +14,22 @@ limitswap has three layers. Each layer talks to the next through a file or a com
 | Policy | Decides `stay`, `switch` (to another account) or `nap` (no account has room). | `limitswap pick` |
 | Adapters | Act on the decision in one agent tool. | Claude Code hooks, `--print-dir` for wrappers |
 
+A hook is a command that Claude Code runs at fixed points, for example before a tool call. limitswap uses hooks to read the decision and tell the agent what to do.
+
 The adapters in this repository:
 
-- Claude Code under T3 Code: a hook blocks native subagents on a full account and tells the agent to start the work with T3's `delegate_task` on the other account's provider. A `delegate_task` aimed at a full account gets the same redirect.
-- Plain Claude Code: no other account is reachable from inside a session, so the hook only warns.
-- Any agent tool that starts `claude` as a command: `examples/claude-wrapper.sh` starts each new conversation on the account that `limitswap pick` names.
+- Claude Code under T3 Code. T3 Code is a desktop app that runs coding agents in threads. Each Claude account in T3 is a separate provider (one login that T3 can start work on). When the current account is full, the hook blocks new subagents on it. It tells the agent to start the same work with T3's `delegate_task` tool on the provider of an account with room. A `delegate_task` call aimed at a full account gets the same redirect.
+- Plain Claude Code. A session cannot reach another account from inside it, so the hook only warns.
+- Any agent tool that starts `claude` as a command. `examples/claude-wrapper.sh` starts each new conversation on the account that `limitswap pick` names.
+
+In this example, the work account is close to its 5-hour limit. `limitswap status` shows:
+
+```text
+work         hot      5h   91%  week   40%  failover→personal  read 1m ago  session limit
+personal     cool     5h   32%  week   18%  failover→work  read 1m ago
+```
+
+In this state, new subagents and new conversations start on `personal`. The session that is already running stays on `work`.
 
 ## Install
 
@@ -51,9 +62,15 @@ limitswap install-hooks            # adds the hooks to every configured account'
 
 ## How it decides
 
+A reading is the usage that limitswap last got from the endpoint for one account, with the time it got it.
+
 If the 5-hour use of an account is at least `threshold_pct` (default 85), the account is hot. If its weekly use is at least `weekly_threshold_pct` (default 95), it is also hot.
 
-A reading older than 10 minutes counts as hot from 10 points below the threshold. A reading older than one hour counts as unknown. A reading is never trusted to say "less used" just because it is old.
+An old reading can be out of date, so limitswap trusts it less:
+
+- A reading older than 10 minutes makes the account hot 10 points earlier. With the defaults, the account is hot at 75% instead of 85%.
+- A reading older than one hour that was hot stays hot until its usage window resets. The endpoint often stops answering near the limit, so an old hot reading is likely still true.
+- A reading older than one hour that was not hot counts as unknown. Usage only goes up between resets, so an old low number proves nothing.
 
 When the current account is hot, `pick` chooses among the accounts in its `failover` list. It prefers the account with the lowest known use, then an account with no reading. It never picks a hot account, or a configuration folder that holds the same login as the current one.
 
@@ -76,7 +93,17 @@ In a nap, the hook gives the agent a pause protocol once:
 3. Schedule a resume.
 4. Tell the user the resume time and end the turn.
 
-The resume time is the first reset of the current account or of a hot failover account, plus 3 minutes. If no reset time is known, the resume time is one hour after the nap starts.
+The first notice looks like this. Step 3 holds the exact tool call for scheduling, shortened here:
+
+```text
+[limitswap] PAUSE: work is hot (5h 91%, session limit) and every failover account is hot too. No account can take the work, so pause until 2026-12-07 13:18 CET.
+1. Finish or safely stop the current step. Do not start new work.
+2. Write a checkpoint to ~/.cache/limitswap/checkpoints/<session>.md: the work done, the current state, and the exact next steps, so that the work can continue cold.
+3. Schedule the resume with the T3 schedule_task tool (...)
+4. Tell the user that you are pausing until 2026-12-07 13:18 CET, then end your turn.
+```
+
+The resume time is the earliest time that any of these accounts gets room again, plus 3 minutes. limitswap looks at the current account and at each hot failover account. For example, `work` resets at 13:15 and `personal` resets at 14:40. The resume time is then 13:18. If no reset time is known, the resume time is one hour after the nap starts.
 
 Under T3 Code, the agent schedules the resume with T3's `schedule_task`. That task runs in the same thread even after the session ends. In plain Claude Code, the agent uses `CronCreate`. If the session ends, that wake-up stops too. `limitswap naps` lists every paused session with its checkpoint and a `claude --resume` command.
 
@@ -116,7 +143,7 @@ limitswap naps [--json] [--clear-due]        # paused sessions; --clear-due dele
 - limitswap reads access tokens and never refreshes them. A refresh rotates a token that a running Claude Code session owns. An account that sat idle until its token expired shows as unknown until you use it again.
 - A running session keeps its account. Only new subagents, delegated tasks and new conversations move.
 - On macOS, tokens are read from the login keychain. On other systems they come from `<config_dir>/.credentials.json`.
-- The PostToolUse hook runs after every tool call. Each run takes about 10 ms on macOS. About 8 ms of that is the cost of starting any process.
+- One of the hooks (`PostToolUse`) runs after every tool call that the agent makes. Each run takes about 10 ms on macOS. About 8 ms of that is the cost of starting any process.
 - If the hook fails for any reason, it lets the call through and writes the error to `~/.cache/limitswap/hook.log`.
 
 ## Develop
@@ -127,31 +154,13 @@ cargo build --release              # target/release/limitswap
 tests/parity.sh                    # compare with the Python version from git history
 ```
 
-### Release
-
-[dist](https://github.com/axodotdev/cargo-dist) builds and publishes releases. The configuration is in `dist-workspace.toml`, and the workflow is in `.github/workflows/release.yml`.
-
-Before the first release, set up these things once:
-
-1. Create the GitHub repository `wporoslo/limitswap` and push this repository to it.
-2. Create the tap repository `wporoslo/homebrew-tap`.
-3. Add two repository secrets. `HOMEBREW_TAP_TOKEN` is a GitHub token that can push to the tap. `NPM_TOKEN` is an npm automation token that can publish the `limitswap` package.
-
-To release a version, set it in `Cargo.toml`, commit, and push a tag:
-
-```sh
-git tag v0.2.0 && git push origin v0.2.0
-```
-
-The workflow then builds the four binaries and creates the GitHub release. It also updates the Homebrew formula and publishes the npm package.
-
-To see the artifacts without publishing, run `dist build --artifacts=all`. The files go to `target/distrib/`.
+To publish a release, read [RELEASING.md](RELEASING.md).
 
 ### History
 
 Before version 0.3, the tool was called claude-baton and the command was `baton`. Version 0.1 was written in Python. It is in the git history at the tag `v0.1-python`. The Rust version keeps its commands, file formats and hook output.
 
-If you used claude-baton, install limitswap and run `limitswap install-hooks` once. It removes the old `baton` hooks. On its first run, limitswap moves `~/.config/claude-baton` and `~/.cache/claude-baton` to the new folder names, if the new folders do not exist yet. The environment variables now start with `LIMITSWAP_` instead of `BATON_`.
+If you used claude-baton, install limitswap and run `limitswap install-hooks` once. It removes the old `baton` hooks. If the new folders do not exist yet, limitswap moves `~/.config/claude-baton` and `~/.cache/claude-baton` to the new folder names on its first run. The environment variables now start with `LIMITSWAP_` instead of `BATON_`.
 
 ## Credits
 
