@@ -33,12 +33,34 @@ fn session_id(event: &Value) -> Option<&str> {
     event.get("session_id").and_then(Value::as_str).filter(|s| !s.is_empty())
 }
 
+/// Claude Code sets `agent_id` when the hook fires inside a subagent. The
+/// subagent shares its parent's `session_id`.
+fn in_subagent(event: &Value) -> bool {
+    event.get("agent_id").and_then(Value::as_str).is_some_and(|s| !s.is_empty())
+}
+
+/// During a nap, a new subagent or delegated task is blocked, not only
+/// warned: it would spend on an account that has no room.
+fn nap_deny(ctx: &Ctx, event: &Value, d: &Decision) -> Option<Value> {
+    let o = nap_or_clear(ctx, event, d, "PreToolUse")?;
+    let text = o.get("additionalContext").and_then(Value::as_str).unwrap_or("[limitswap] Usage pause");
+    out("PreToolUse", json!({
+        "permissionDecision": "deny",
+        "permissionDecisionReason": format!("{text}\nDo not start subagents or delegated tasks during the pause."),
+    }))
+}
+
 /// Nap protocol on a nap decision; forget an old nap on any other decision.
+/// A subagent only gets told to stop: the nap record and the long protocol
+/// belong to the parent, which knows the whole task.
 fn nap_or_clear(ctx: &Ctx, event: &Value, d: &Decision, hook_event: &str) -> Option<Value> {
     let sid = session_id(event);
     if d.action != Action::Nap {
         nap::clear(ctx, sid);
         return None;
+    }
+    if in_subagent(event) {
+        return out(hook_event, json!({ "additionalContext": nap::subagent_text(d) }));
     }
     let (notice, rec) = nap::enter(ctx, sid?, d, event);
     let text = if notice == Notice::Long { nap::long_text(&rec) } else { nap::short_text(&rec) };
@@ -66,7 +88,7 @@ pub fn pretool(event: &Value, cfg: &Config, ctx: &Ctx) -> Option<Value> {
                     "[limitswap] {}. This session cannot move to {target} by itself; tell the user \
                      that new work should start in a {target} session.", d.reason) }))
             }
-            _ => nap_or_clear(ctx, event, &d, "PreToolUse"),
+            _ => nap_deny(ctx, event, &d),
         };
     }
     if tool.ends_with("__delegate_task") {
@@ -87,7 +109,7 @@ pub fn pretool(event: &Value, cfg: &Config, ctx: &Ctx) -> Option<Value> {
                      and the same task. Use a model that provider lists in orchestrator_capabilities.",
                     d.reason),
             })),
-            (Action::Nap, _) => nap_or_clear(ctx, event, &d, "PreToolUse"),
+            (Action::Nap, _) => nap_deny(ctx, event, &d),
             _ => None,
         };
     }
@@ -103,11 +125,12 @@ pub fn post(event: &Value, cfg: &Config, ctx: &Ctx) -> Option<Value> {
         return None;
     }
     // The long notice once; then quiet on every tool call until the next
-    // prompt, so the agent can write the checkpoint and schedule.
-    if let Some(rec) = session_id(event).and_then(|s| nap::load(ctx, s)) {
-        if nap::is_pending(ctx, &rec) {
-            return None;
-        }
+    // prompt, so the agent can write the checkpoint and schedule. A subagent
+    // still running is told to stop on every tool call.
+    if !in_subagent(event)
+        && session_id(event).and_then(|s| nap::load(ctx, s)).is_some_and(|r| nap::is_pending(ctx, &r))
+    {
+        return None;
     }
     let name = event.get("hook_event_name").and_then(Value::as_str).unwrap_or("PostToolUse");
     nap_or_clear(ctx, event, &d, name)

@@ -153,6 +153,18 @@ pub fn short_text(rec: &Record) -> String {
     )
 }
 
+/// For a hook that fires inside a subagent. The parent writes the
+/// checkpoint and schedules the resume when the subagent returns.
+pub fn subagent_text(d: &Decision) -> String {
+    format!(
+        "[limitswap] PAUSE: {}. You are a subagent. Stop now: do not start new work or more tool \
+         calls. End your turn with a short report to your parent agent: what you did, what is \
+         left, and that limitswap paused the work. Do not write a checkpoint or schedule a \
+         resume. The parent agent does that.",
+        d.reason
+    )
+}
+
 pub fn listing(ctx: &Ctx) -> Vec<Record> {
     let mut paths: Vec<PathBuf> = std::fs::read_dir(naps_dir(ctx))
         .map(|rd| rd.filter_map(Result::ok).map(|e| e.path()).collect())

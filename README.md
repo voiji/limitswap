@@ -109,6 +109,10 @@ Under T3 Code, the agent schedules the resume with T3's `schedule_task`. That ta
 
 After the first notice, the agent gets short reminders only. When the account has room again, limitswap deletes the nap record.
 
+A subagent that is still running gets a different notice on each tool call. The notice tells it to stop and report to its parent agent. The subagent does not write the checkpoint or schedule the resume. The parent gets the full notice on its next tool call, because only the parent knows the whole task.
+
+During a pause, limitswap blocks new subagents (`Agent`, `Task`) and new `delegate_task` calls to the full account. The block reason carries the pause notice.
+
 ## Configuration
 
 The file is `~/.config/limitswap/config.json` (or `$LIMITSWAP_CONFIG`).

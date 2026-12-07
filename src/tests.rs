@@ -516,3 +516,53 @@ fn hooks_use_the_path_link_not_the_versioned_folder() {
     // Not on PATH: fall back to the binary's own resolved path.
     assert_eq!(install::stable_exe(&cellar.join("limitswap"), None), cellar.join("limitswap"));
 }
+
+#[test]
+fn subagent_is_told_to_stop_and_the_parent_gets_the_nap_protocol() {
+    let (mut e, w, _) = hook_env();
+    e.cfg.failover.clear();
+    e.reading(&w, 97.0, Some("2999-01-01T10:00:00Z"), 0.0);
+    // Inside a subagent, Claude Code sends the parent's session_id plus agent_id.
+    let sub_ev = json!({"session_id": "s6", "agent_id": "agent-1", "agent_type": "Explore"});
+    let sub = text(&e.hook("post", sub_ev.clone()), "additionalContext");
+    assert!(sub.contains("You are a subagent"), "{sub}");
+    assert!(!sub.contains("checkpoints/s6.md"), "{sub}");
+    assert!(!e.ctx.state_dir.join("naps/s6.json").exists());
+    // The parent's next tool call gets the full protocol.
+    let parent = text(&e.hook("post", json!({"session_id": "s6"})), "additionalContext");
+    assert!(parent.contains("PAUSE") && parent.contains("checkpoints/s6.md"), "{parent}");
+    // Later: the parent is quiet, a subagent still running is told to stop again.
+    assert!(e.hook("post", json!({"session_id": "s6"})).is_none());
+    assert!(text(&e.hook("post", sub_ev), "additionalContext").contains("You are a subagent"));
+}
+
+#[test]
+fn subagent_gets_nothing_when_there_is_room() {
+    let (e, w, _) = hook_env();
+    e.reading(&w, 20.0, None, 0.0);
+    assert!(e.hook("post", json!({"session_id": "s7", "agent_id": "agent-1"})).is_none());
+}
+
+#[test]
+fn new_subagents_and_delegated_tasks_are_denied_during_a_nap() {
+    let (mut e, w, _) = hook_env();
+    e.ctx.under_t3 = true;
+    e.cfg.failover.clear();
+    e.reading(&w, 97.0, Some("2999-01-01T10:00:00Z"), 0.0);
+    let agent = e.hook("pretool", json!({"session_id": "s8", "tool_name": "Agent", "tool_input": {}}));
+    assert_eq!(text(&agent, "permissionDecision"), "deny");
+    assert!(text(&agent, "permissionDecisionReason").contains("PAUSE")); // first notice: full protocol
+    let again = e.hook("pretool", json!({"session_id": "s8", "tool_name": "Task", "tool_input": {}}));
+    assert_eq!(text(&again, "permissionDecision"), "deny");
+    assert!(text(&again, "permissionDecisionReason").contains("Usage pause until"));
+    let del = e.hook("pretool", json!({"session_id": "s8", "tool_name": "mcp__t3-code__delegate_task",
+        "tool_input": {"target": {"providerInstanceId": "claudeAgent"}}}));
+    assert_eq!(text(&del, "permissionDecision"), "deny");
+}
+
+#[test]
+fn new_subagents_are_allowed_when_there_is_room() {
+    let (e, w, _) = hook_env();
+    e.reading(&w, 20.0, None, 0.0);
+    assert!(e.hook("pretool", json!({"session_id": "s9", "tool_name": "Agent", "tool_input": {}})).is_none());
+}
