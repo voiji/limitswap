@@ -31,7 +31,7 @@ limitswap install-hooks            # adds the hooks to each account's settings.j
 
 `install-hooks` backs up each `settings.json` first. `limitswap install-hooks --uninstall` takes the hooks out again.
 
-Before you let work move to your personal account, make sure that your employer is fine with work code on it. To allow one direction only, set it in the configuration: `{ "failover": { "work": ["personal"] } }`.
+Use your judgment before you turn on failover. When work moves to another account, the code, the prompts and the files that the agent reads go with it. Your employer, a client contract or a privacy rule can forbid that. The accounts can also have different privacy choices, for example whether Anthropic can use your chats to train its models. Allow only the directions that you are sure about. To allow one direction only, set it in the configuration: `{ "failover": { "work": ["personal"] } }`.
 
 ## Where it works
 
