@@ -18,6 +18,8 @@ pub struct Ctx {
     pub claude_config_dir: Option<String>,
     /// Running inside T3 Code, where delegate_task can reach other accounts.
     pub under_t3: bool,
+    /// A hook run with --harness pi: Pi wording, account from the Pi record.
+    pub pi: bool,
     /// Seconds since the Unix epoch, read once per run.
     pub now: f64,
     /// False in tests: never read tokens or call the endpoint.
@@ -44,6 +46,7 @@ impl Ctx {
             claude_config_dir: env("CLAUDE_CONFIG_DIR"),
             under_t3: env("CLAUDE_CODE_ENTRYPOINT").as_deref() == Some("t3-code")
                 || env("T3CODE_THREAD_ID").is_some(),
+            pi: false,
             now: epoch_now(),
             network: true,
             home,

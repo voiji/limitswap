@@ -5,6 +5,10 @@
 //!                        a failed call fires only the second)
 //!   limitswap hook prompt   (UserPromptSubmit)
 //!
+//! In Pi (pi-harness), the cc-hooks bridge runs the same commands with
+//! `--harness pi --pi-pid $PPID`: pretool on pi-actors `spawn`, post on every
+//! tool. The account comes from the record in pirec.rs.
+//!
 //! Under T3 Code, a hot account cannot start native subagents: the hook denies
 //! the call and names the T3 provider to use with delegate_task instead. When
 //! no account has room, the session gets the nap protocol (see nap.rs).
@@ -69,6 +73,24 @@ fn nap_or_clear(ctx: &Ctx, event: &Value, d: &Decision, hook_event: &str) -> Opt
 
 pub fn pretool(event: &Value, cfg: &Config, ctx: &Ctx) -> Option<Value> {
     let tool = event.get("tool_name").and_then(Value::as_str).unwrap_or("");
+    // pi-actors `spawn` starts a child pi, whose first model call is a new
+    // conversation. claude-for-pi moves new conversations by itself, so a
+    // switch only informs; a nap blocks, as for Agent and Task.
+    if ctx.pi && tool == "spawn" {
+        let me = accounts::current(cfg, ctx)?;
+        let d = policy::pick(cfg, ctx, &me.name, true);
+        return match d.action {
+            Action::Switch => {
+                let target = d.target.as_deref().unwrap_or("another account");
+                out("PreToolUse", json!({ "additionalContext": format!(
+                    "[limitswap] {}. This child will run on {target}: claude-for-pi starts each new \
+                     conversation on the account that limitswap picks. This session stays on {}.",
+                    d.reason, me.name) }))
+            }
+            Action::Nap => nap_deny(ctx, event, &d),
+            _ => None,
+        };
+    }
     if tool == "Agent" || tool == "Task" {
         let me = accounts::current(cfg, ctx)?;
         let d = policy::pick(cfg, ctx, &me.name, true);
@@ -154,6 +176,10 @@ pub fn prompt(event: &Value, cfg: &Config, ctx: &Ctx) -> Option<Value> {
 }
 
 pub fn handle(kind: &str, event: &Value, cfg: &Config, ctx: &Ctx) -> Option<Value> {
+    // Pi with no process record: the account is unknown, so stay silent.
+    if ctx.pi && ctx.claude_config_dir.is_none() {
+        return None;
+    }
     match kind {
         "pretool" => pretool(event, cfg, ctx),
         "post" => post(event, cfg, ctx),

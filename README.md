@@ -21,6 +21,7 @@ The adapters in this repository:
 - Claude Code under T3 Code. T3 Code is a desktop app that runs coding agents in threads. Each Claude account in T3 is a separate provider (one login that T3 can start work on). When the current account is full, the hook blocks new subagents on it. It tells the agent to start the same work with T3's `delegate_task` tool on the provider of an account with room. A `delegate_task` call aimed at a full account gets the same redirect.
 - Plain Claude Code. A session cannot reach another account from inside it, so the hook only warns.
 - Any agent tool that starts `claude` as a command. `examples/claude-wrapper.sh` starts each new conversation on the account that `limitswap pick` names.
+- Pi with the `claude-sdk` provider, as set up by `pi-harness`. New subagents start on an account with room. If no account has room, the session pauses. See [Pi](#pi).
 
 In this example, the work account is close to its 5-hour limit. `limitswap status` shows:
 
@@ -112,6 +113,27 @@ After the first notice, the agent gets short reminders only. When the account ha
 A subagent that is still running gets a different notice on each tool call. The notice tells it to stop and report to its parent agent. The subagent does not write the checkpoint or schedule the resume. The parent gets the full notice on its next tool call, because only the parent knows the whole task.
 
 During a pause, limitswap blocks new subagents (`Agent`, `Task`) and new `delegate_task` calls to the full account. The block reason carries the pause notice.
+
+## Pi
+
+Pi can use Claude accounts through the `claude-sdk` provider (package `pi-claude-subscription`). In `pi-harness`, that provider starts `claude` through a shim, `bin/claude-for-pi`. The shim chooses one account folder for each new conversation.
+
+The shim runs `limitswap pick --config-dir <folder> --print-dir --record-pid $PPID`. limitswap prints the folder to use and records it for the Pi process (`$PPID` of the shim). The record is in `~/.cache/limitswap/pi/<pid>`.
+
+The hooks run through the hook bridge of `pi-harness` (`extensions/cc-hooks.ts`). These are the rows in `policy/cc-hooks.tsv`:
+
+```text
+env	LIMITSWAP_BIN	all	$(command -v limitswap)
+PreToolUse	spawn	all	"$LIMITSWAP_BIN" hook pretool --harness pi --pi-pid $PPID
+PostToolUse	.*	all	"$LIMITSWAP_BIN" hook post --harness pi --pi-pid $PPID
+```
+
+The bridge runs each hook from the Pi process, so `$PPID` in the row is the same Pi process ID. The hook reads the record to learn the account of the session. If there is no record, the hook does nothing.
+
+What the agent gets in Pi:
+
+- The account is hot and another account has room: a pi-actors `spawn` gets a note that the child will run on the other account. The shim moves the child, so limitswap does not block the call.
+- No account has room (a nap): `spawn` is blocked, and the agent gets the pause notice. Pi cannot schedule a resume, so the notice tells the agent to give you the resume time and a `pi --session <id>` command. `limitswap naps` shows the same command.
 
 ## Configuration
 

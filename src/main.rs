@@ -6,6 +6,7 @@ mod ctx;
 mod hook;
 mod install;
 mod nap;
+mod pirec;
 mod policy;
 mod usage;
 
@@ -65,6 +66,9 @@ enum Cmd {
         /// Print only the config folder to use
         #[arg(long)]
         print_dir: bool,
+        /// Record the chosen folder for this Pi process ID (used by claude-for-pi)
+        #[arg(long)]
+        record_pid: Option<u32>,
     },
     /// Override an account's reading by hand (for tests, or "treat as full")
     Set {
@@ -90,6 +94,12 @@ enum Cmd {
     Hook {
         #[arg(value_parser = ["pretool", "post", "prompt"])]
         kind: String,
+        /// The agent tool that runs the hook
+        #[arg(long, value_parser = ["claude", "pi"], default_value = "claude")]
+        harness: String,
+        /// Pi process ID, to find the account that claude-for-pi chose
+        #[arg(long)]
+        pi_pid: Option<u32>,
     },
     /// Add the limitswap hooks to a Claude config folder's settings.json
     InstallHooks {
@@ -102,9 +112,16 @@ enum Cmd {
 
 fn main() -> ExitCode {
     let cli = Cli::parse();
-    let ctx = Ctx::from_env();
+    let mut ctx = Ctx::from_env();
     // The hook must never fail loudly, so it does its own error handling.
-    if let Cmd::Hook { kind } = &cli.cmd {
+    if let Cmd::Hook { kind, harness, pi_pid } = &cli.cmd {
+        if harness == "pi" {
+            // Pi's own process has no CLAUDE_CONFIG_DIR: the account comes
+            // from the record that claude-for-pi wrote for this Pi process.
+            ctx.pi = true;
+            ctx.under_t3 = false;
+            ctx.claude_config_dir = pi_pid.and_then(|p| pirec::lookup(&ctx, p));
+        }
         return ExitCode::from(hook::main(kind, &ctx) as u8);
     }
     match run(cli.cmd, &ctx) {
@@ -187,7 +204,7 @@ fn run(cmd: Cmd, ctx: &Ctx) -> Result<u8, Box<dyn std::error::Error>> {
                 );
             }
         }
-        Cmd::Pick { account, config_dir, print_name, print_dir } => {
+        Cmd::Pick { account, config_dir, print_name, print_dir, record_pid } => {
             let name = account.or_else(|| match &config_dir {
                 Some(d) => accounts::by_config_dir(&cfg, ctx, Some(d)).map(|a| a.name),
                 None => accounts::current(&cfg, ctx).map(|a| a.name),
@@ -197,8 +214,11 @@ fn run(cmd: Cmd, ctx: &Ctx) -> Result<u8, Box<dyn std::error::Error>> {
                 return Ok(2);
             };
             let d = policy::pick(&cfg, ctx, &name, true);
+            let using = if d.action == Action::Switch { d.target.clone().unwrap_or(name) } else { name };
+            if let (Some(pid), Some(a)) = (record_pid, accounts::by_name(&cfg, ctx, &using)) {
+                pirec::record(ctx, pid, &a.config_dir);
+            }
             if print_name || print_dir {
-                let using = if d.action == Action::Switch { d.target.clone().unwrap_or(name) } else { name };
                 match accounts::by_name(&cfg, ctx, &using).filter(|_| print_dir) {
                     Some(a) => println!("{}", a.config_dir.display()),
                     None => println!("{using}"),
@@ -244,8 +264,7 @@ fn run(cmd: Cmd, ctx: &Ctx) -> Result<u8, Box<dyn std::error::Error>> {
                 let cwd = r.cwd.as_deref().unwrap_or("");
                 println!("{}  {:<10} resume {}{due}  checkpoint {written}  {cwd}",
                          r.session_id, r.account, policy::fmt_local(Some(&r.resume_at)));
-                println!("    resume by hand: cd {} && claude --resume {}",
-                         if cwd.is_empty() { "." } else { cwd }, r.session_id);
+                println!("    resume by hand: {}", nap::resume_command(&r));
             }
         }
         Cmd::InstallHooks { config_dirs, uninstall } => {

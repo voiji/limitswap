@@ -80,7 +80,7 @@ pub fn enter(ctx: &Ctx, sid: &str, d: &Decision, event: &Value) -> (Notice, Reco
         checkpoint: checkpoint_path(ctx, sid).to_string_lossy().into(),
         resume_at: d.resume_at.clone().unwrap_or_default(),
         reason: d.reason.clone(),
-        harness: if ctx.under_t3 { "t3" } else { "claude-code" }.into(),
+        harness: if ctx.pi { "pi" } else if ctx.under_t3 { "t3" } else { "claude-code" }.into(),
         announced_at: ctx.now,
     };
     let _ = std::fs::create_dir_all(ctx.state_dir.join("checkpoints"));
@@ -105,6 +105,16 @@ pub fn resume_prompt(rec: &Record) -> String {
     )
 }
 
+/// The command that resumes this session by hand.
+pub fn resume_command(rec: &Record) -> String {
+    let cwd = rec.cwd.as_deref().filter(|c| !c.is_empty()).unwrap_or(".");
+    if rec.harness == "pi" {
+        format!("cd {cwd} && pi --session {}", rec.session_id)
+    } else {
+        format!("cd {cwd} && claude --resume {}", rec.session_id)
+    }
+}
+
 /// How to schedule the wake-up in the tool this session runs in.
 pub fn schedule_step(rec: &Record) -> String {
     let prompt = serde_json::to_string(&resume_prompt(rec)).unwrap_or_default();
@@ -127,7 +137,7 @@ pub fn schedule_step(rec: &Record) -> String {
 
 pub fn long_text(rec: &Record) -> String {
     let stamp = local(&rec.resume_at, "%Y-%m-%d %H:%M %Z");
-    [
+    let mut lines = vec![
         format!(
             "[limitswap] PAUSE: {}. No account can take the work, so pause until {stamp}.",
             rec.reason
@@ -138,16 +148,29 @@ pub fn long_text(rec: &Record) -> String {
              steps, so that the work can continue cold.",
             rec.checkpoint
         ),
-        format!("3. {}", schedule_step(rec)),
-        format!("4. Tell the user that you are pausing until {stamp}, then end your turn."),
-    ]
-    .join("\n")
+    ];
+    if rec.harness == "pi" {
+        // Pi has no scheduler: the user resumes by hand.
+        lines.push(format!(
+            "3. Pi cannot schedule a resume. Tell the user that you are pausing until {stamp}, \
+             and that they can resume after that time with: {}. Then end your turn.",
+            resume_command(rec)
+        ));
+    } else {
+        lines.push(format!("3. {}", schedule_step(rec)));
+        lines.push(format!("4. Tell the user that you are pausing until {stamp}, then end your turn."));
+    }
+    lines.join("\n")
 }
 
 pub fn short_text(rec: &Record) -> String {
+    let done = if rec.harness == "pi" {
+        "If the checkpoint is written, end your turn now."
+    } else {
+        "If the checkpoint and the scheduled resume are done, end your turn now."
+    };
     format!(
-        "[limitswap] Usage pause until {} (checkpoint: {}). If the checkpoint and the scheduled \
-         resume are done, end your turn now.",
+        "[limitswap] Usage pause until {} (checkpoint: {}). {done}",
         local(&rec.resume_at, "%H:%M %Z"),
         rec.checkpoint
     )

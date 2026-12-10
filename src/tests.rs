@@ -44,6 +44,7 @@ impl Env {
             t3_settings: tmp.join("t3.json"),
             claude_config_dir: None,
             under_t3: false,
+            pi: false,
             now: NOW,
             network: false,
         };
@@ -565,4 +566,126 @@ fn new_subagents_are_allowed_when_there_is_room() {
     let (e, w, _) = hook_env();
     e.reading(&w, 20.0, None, 0.0);
     assert!(e.hook("pretool", json!({"session_id": "s9", "tool_name": "Agent", "tool_input": {}})).is_none());
+}
+
+// ---- Pi adapter -------------------------------------------------------
+
+#[test]
+fn pi_record_round_trip() {
+    let mut e = Env::new();
+    let w = e.account("work", None, None);
+    let me = std::process::id();
+    crate::pirec::record(&e.ctx, me, &w.config_dir);
+    assert_eq!(crate::pirec::lookup(&e.ctx, me), Some(w.config_dir.to_string_lossy().into()));
+}
+
+#[test]
+fn pi_record_missing_is_none() {
+    let e = Env::new();
+    assert_eq!(crate::pirec::lookup(&e.ctx, std::process::id()), None);
+}
+
+#[test]
+fn pi_record_prunes_dead_processes() {
+    let mut e = Env::new();
+    let w = e.account("work", None, None);
+    let dead = 999_999_999u32;
+    let dir = e.ctx.state_dir.join("pi");
+    std::fs::create_dir_all(&dir).unwrap();
+    std::fs::write(dir.join(dead.to_string()), "/x").unwrap();
+    crate::pirec::record(&e.ctx, std::process::id(), &w.config_dir);
+    assert!(!dir.join(dead.to_string()).exists());
+    assert!(dir.join(std::process::id().to_string()).exists());
+}
+
+#[test]
+fn pi_hook_without_record_is_silent() {
+    // ~/.claude is a configured, full account: without the Pi guard, the hook
+    // would treat the session as running there.
+    let mut e = Env::new();
+    let d = e.ctx.home.join(".claude");
+    std::fs::create_dir_all(&d).unwrap();
+    std::fs::write(e.ctx.home.join(".claude.json"), json!({"oauthAccount": {"accountUuid": "uuid-default"}}).to_string()).unwrap();
+    e.cfg.accounts.insert("default".into(), AccountCfg { config_dir: d.to_string_lossy().into() });
+    let a = accounts::by_name(&e.cfg, &e.ctx, "default").unwrap();
+    e.reading(&a, 99.0, Some("2027-01-15T10:00:00Z"), 0.0);
+    assert!(e.hook("post", json!({"session_id": "s1", "tool_name": "bash", "cwd": "/p"})).is_some());
+    e.ctx.pi = true;
+    assert!(e.hook("post", json!({"session_id": "s2", "tool_name": "bash", "cwd": "/p"})).is_none());
+}
+
+#[test]
+fn pi_hook_uses_the_recorded_account() {
+    let mut e = Env::new();
+    let w = e.account("work", None, None);
+    e.reading(&w, 99.0, Some("2027-01-15T10:00:00Z"), 0.0);
+    e.ctx.pi = true;
+    e.ctx.claude_config_dir = Some(w.config_dir.to_string_lossy().into());
+    let o = e.hook("post", json!({"session_id": "s1", "tool_name": "bash", "cwd": "/p"})).unwrap();
+    assert!(o["additionalContext"].as_str().unwrap().contains("PAUSE"));
+}
+
+/// work and personal, with work -> personal failover, in a Pi session on work.
+fn pi_env(work_pct: f64, personal_pct: f64) -> Env {
+    let mut e = Env::new();
+    let w = e.account("work", None, None);
+    let p = e.account("personal", None, None);
+    e.failover(&[("work", &["personal"])]);
+    e.reading(&w, work_pct, Some("2027-01-15T10:00:00Z"), 0.0);
+    e.reading(&p, personal_pct, Some("2027-01-15T11:00:00Z"), 0.0);
+    e.ctx.pi = true;
+    e.ctx.claude_config_dir = Some(w.config_dir.to_string_lossy().into());
+    e
+}
+
+#[test]
+fn pi_spawn_stay_is_silent() {
+    let e = pi_env(10.0, 10.0);
+    assert!(e.hook("pretool", json!({"session_id": "s1", "tool_name": "spawn"})).is_none());
+}
+
+#[test]
+fn pi_spawn_switch_names_the_target_and_allows() {
+    let e = pi_env(95.0, 10.0);
+    let o = e.hook("pretool", json!({"session_id": "s1", "tool_name": "spawn"})).unwrap();
+    assert!(o.get("permissionDecision").is_none());
+    assert!(o["additionalContext"].as_str().unwrap().contains("personal"));
+}
+
+#[test]
+fn pi_spawn_nap_is_denied() {
+    let e = pi_env(95.0, 95.0);
+    let o = e.hook("pretool", json!({"session_id": "s1", "tool_name": "spawn", "cwd": "/p"})).unwrap();
+    assert_eq!(o["permissionDecision"], "deny");
+}
+
+#[test]
+fn spawn_outside_pi_is_ignored() {
+    let mut e = pi_env(95.0, 95.0);
+    e.ctx.pi = false;
+    assert!(e.hook("pretool", json!({"session_id": "s1", "tool_name": "spawn"})).is_none());
+}
+
+#[test]
+fn pi_nap_notice_has_no_scheduling_step() {
+    let e = pi_env(95.0, 95.0);
+    let o = e.hook("post", json!({"session_id": "s1", "tool_name": "bash", "cwd": "/p"})).unwrap();
+    let t = o["additionalContext"].as_str().unwrap();
+    assert!(t.contains("pi --session s1"), "{t}");
+    assert!(!t.contains("CronCreate") && !t.contains("schedule_task"), "{t}");
+    let rec = nap::load(&e.ctx, "s1").unwrap();
+    assert_eq!(rec.harness, "pi");
+    assert!(nap::short_text(&rec).contains("If the checkpoint is written"));
+}
+
+#[test]
+fn resume_command_per_harness() {
+    let mut rec: nap::Record = serde_json::from_value(json!({
+        "session_id": "s1", "account": "work", "cwd": "/p", "transcript_path": null,
+        "checkpoint": "/c.md", "resume_at": "2027-01-15T10:00:00Z", "reason": "",
+        "harness": "pi", "announced_at": 0.0,
+    })).unwrap();
+    assert_eq!(nap::resume_command(&rec), "cd /p && pi --session s1");
+    rec.harness = "claude-code".into();
+    assert_eq!(nap::resume_command(&rec), "cd /p && claude --resume s1");
 }
