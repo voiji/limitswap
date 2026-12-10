@@ -77,6 +77,24 @@ pub fn pretool(event: &Value, cfg: &Config, ctx: &Ctx) -> Option<Value> {
     // conversation. claude-for-pi moves new conversations by itself, so a
     // switch only informs; a nap blocks, as for Agent and Task.
     if ctx.pi && tool == "spawn" {
+        // claude-acct/<account>/<model> fixes the child's account: the shim
+        // never moves it, so judge that account and name the model to use.
+        let model = event.pointer("/tool_input/model").and_then(Value::as_str).unwrap_or("");
+        if let Some(rest) = model.strip_prefix("claude-acct/") {
+            let (acct, m) = rest.split_once('/')?;
+            accounts::by_name(cfg, ctx, acct)?;
+            let d = policy::pick(cfg, ctx, acct, true);
+            return match (d.action, d.target.as_deref()) {
+                (Action::Switch, Some(t)) => out("PreToolUse", json!({
+                    "permissionDecision": "deny",
+                    "permissionDecisionReason": format!(
+                        "[limitswap] {}. Call spawn again with the same task and model \
+                         \"claude-acct/{t}/{m}\".", d.reason),
+                })),
+                (Action::Nap, _) => nap_deny(ctx, event, &d),
+                _ => None,
+            };
+        }
         let me = accounts::current(cfg, ctx)?;
         let d = policy::pick(cfg, ctx, &me.name, true);
         return match d.action {

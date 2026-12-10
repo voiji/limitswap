@@ -69,6 +69,9 @@ enum Cmd {
         /// Record the chosen folder for this Pi process ID (used by claude-for-pi)
         #[arg(long)]
         record_pid: Option<u32>,
+        /// Never switch: use this account even if it is hot (a fixed account)
+        #[arg(long)]
+        keep: bool,
     },
     /// Override an account's reading by hand (for tests, or "treat as full")
     Set {
@@ -131,6 +134,17 @@ fn main() -> ExitCode {
             ExitCode::from(1)
         }
     }
+}
+
+/// The decision for `name`, and the account to use: the target on a switch,
+/// else `name`. With `keep`, always `name` (a fixed account never moves).
+pub fn pick_using(cfg: &Config, ctx: &Ctx, name: &str, keep: bool) -> (policy::Decision, String) {
+    let d = policy::pick(cfg, ctx, name, true);
+    let using = match (&d.action, &d.target) {
+        (Action::Switch, Some(t)) if !keep => t.clone(),
+        _ => name.to_string(),
+    };
+    (d, using)
 }
 
 fn run(cmd: Cmd, ctx: &Ctx) -> Result<u8, Box<dyn std::error::Error>> {
@@ -204,7 +218,7 @@ fn run(cmd: Cmd, ctx: &Ctx) -> Result<u8, Box<dyn std::error::Error>> {
                 );
             }
         }
-        Cmd::Pick { account, config_dir, print_name, print_dir, record_pid } => {
+        Cmd::Pick { account, config_dir, print_name, print_dir, record_pid, keep } => {
             let name = account.or_else(|| match &config_dir {
                 Some(d) => accounts::by_config_dir(&cfg, ctx, Some(d)).map(|a| a.name),
                 None => accounts::current(&cfg, ctx).map(|a| a.name),
@@ -213,8 +227,7 @@ fn run(cmd: Cmd, ctx: &Ctx) -> Result<u8, Box<dyn std::error::Error>> {
                 eprintln!("limitswap: cannot tell which account this is; pass --account");
                 return Ok(2);
             };
-            let d = policy::pick(&cfg, ctx, &name, true);
-            let using = if d.action == Action::Switch { d.target.clone().unwrap_or(name) } else { name };
+            let (d, using) = pick_using(&cfg, ctx, &name, keep);
             if let (Some(pid), Some(a)) = (record_pid, accounts::by_name(&cfg, ctx, &using)) {
                 pirec::record(ctx, pid, &a.config_dir);
             }

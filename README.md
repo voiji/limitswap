@@ -128,11 +128,14 @@ PreToolUse	spawn	all	"$LIMITSWAP_BIN" hook pretool --harness pi --pi-pid $PPID
 PostToolUse	.*	all	"$LIMITSWAP_BIN" hook post --harness pi --pi-pid $PPID
 ```
 
+For a fixed account (a `claude-acct/<account>/<model>` model of `pi-harness`), the shim adds `--keep`. limitswap then records and prints the folder of that account. This is also true for a hot account.
+
 The bridge runs each hook from the Pi process, so `$PPID` in the row is the same Pi process ID. The hook reads the record to learn the account of the session. If there is no record, the hook does nothing.
 
 What the agent gets in Pi:
 
 - The account is hot and another account has room: a pi-actors `spawn` gets a note that the child will run on the other account. The shim moves the child, so limitswap does not block the call.
+- The child model is `claude-acct/<account>/<model>`, and that account is hot while another account has room: `spawn` is blocked. A model of this form fixes the account, so the shim does not move the child. The block reason names the model to use, for example `claude-acct/personal/claude-opus-5-5`.
 - No account has room (a nap): `spawn` is blocked, and the agent gets the pause notice. Pi cannot schedule a resume, so the notice tells the agent to give you the resume time and a `pi --session <id>` command. `limitswap naps` shows the same command.
 
 ## Configuration

@@ -689,3 +689,44 @@ fn resume_command_per_harness() {
     rec.harness = "claude-code".into();
     assert_eq!(nap::resume_command(&rec), "cd /p && claude --resume s1");
 }
+
+// ---- Account in the model name (pick --keep, spawn redirect) ----------
+
+#[test]
+fn pick_keep_stays_on_a_hot_account() {
+    let e = pi_env(95.0, 10.0);
+    assert_eq!(crate::pick_using(&e.cfg, &e.ctx, "work", false).1, "personal");
+    assert_eq!(crate::pick_using(&e.cfg, &e.ctx, "work", true).1, "work");
+}
+
+#[test]
+fn pi_spawn_on_a_hot_acct_model_is_redirected() {
+    let e = pi_env(95.0, 10.0);
+    let o = e.hook("pretool", json!({"session_id": "s1", "tool_name": "spawn",
+        "tool_input": {"model": "claude-acct/work/claude-opus-5-5"}})).unwrap();
+    assert_eq!(o["permissionDecision"], "deny");
+    assert!(o["permissionDecisionReason"].as_str().unwrap().contains("\"claude-acct/personal/claude-opus-5-5\""));
+}
+
+#[test]
+fn pi_spawn_on_a_cool_acct_model_is_allowed() {
+    let e = pi_env(95.0, 10.0);
+    assert!(e.hook("pretool", json!({"session_id": "s1", "tool_name": "spawn",
+        "tool_input": {"model": "claude-acct/personal/claude-opus-5-5"}})).is_none());
+}
+
+#[test]
+fn pi_spawn_with_a_claude_sdk_model_keeps_the_note() {
+    let e = pi_env(95.0, 10.0);
+    let o = e.hook("pretool", json!({"session_id": "s1", "tool_name": "spawn",
+        "tool_input": {"model": "claude-sdk/claude-opus-5-5"}})).unwrap();
+    assert!(o.get("permissionDecision").is_none());
+    assert!(o["additionalContext"].as_str().unwrap().contains("personal"));
+}
+
+#[test]
+fn pi_spawn_on_an_unknown_acct_is_allowed() {
+    let e = pi_env(95.0, 10.0);
+    assert!(e.hook("pretool", json!({"session_id": "s1", "tool_name": "spawn",
+        "tool_input": {"model": "claude-acct/ghost/claude-opus-5-5"}})).is_none());
+}
