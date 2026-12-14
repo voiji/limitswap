@@ -72,7 +72,7 @@ impl Env {
             fetched_at: Some(NOW - age),
             ..Default::default()
         };
-        usage::save(&self.ctx, &a.uuid(&self.ctx).unwrap(), &r).unwrap();
+        usage::save(&self.ctx, &a.usage_key(&self.ctx), &r).unwrap();
     }
 
     fn failover(&mut self, pairs: &[(&str, &[&str])]) {
@@ -243,17 +243,44 @@ fn manual_reading_wins_over_endpoint() {
 }
 
 /// A folder logged in with a setup token has credentials but no
-/// oauthAccount.accountUuid. A manual reading is keyed by that uuid, so
-/// set must fail and name the missing field instead of storing nothing.
+/// oauthAccount.accountUuid in its .claude.json.
+fn drop_uuid(a: &Account) {
+    std::fs::write(a.config_dir.join(".claude.json"), json!({}).to_string()).unwrap();
+}
+
 #[test]
-fn manual_reading_without_uuid_is_an_error() {
+fn manual_reading_without_uuid_is_stored_under_the_folder() {
     let mut e = Env::new();
     let w = e.account("work", None, None);
-    std::fs::write(w.config_dir.join(".claude.json"), json!({}).to_string()).unwrap();
-    let err = usage::set_manual(&w, &e.ctx, 100.0, None, 30.0).unwrap_err();
-    assert!(err.contains("accountUuid"), "{err}");
-    assert!(err.contains(".claude.json"), "{err}");
-    assert!(usage::clear_manual(&w, &e.ctx).unwrap_err().contains("accountUuid"));
+    drop_uuid(&w);
+    usage::set_manual(&w, &e.ctx, 100.0, None, 30.0).unwrap();
+    assert_eq!(policy::pick(&e.cfg, &e.ctx, "work", true).action, Action::Nap);
+    assert_eq!(usage::clear_manual(&w, &e.ctx), Ok(true));
+}
+
+#[test]
+fn folders_without_uuid_get_distinct_keys() {
+    let mut e = Env::new();
+    let w = e.account("work", None, None);
+    let p = e.account("personal", None, None);
+    drop_uuid(&w);
+    drop_uuid(&p);
+    assert_ne!(w.usage_key(&e.ctx), p.usage_key(&e.ctx));
+    assert!(w.usage_key(&e.ctx).starts_with("dir-"));
+}
+
+#[test]
+fn account_without_uuid_is_a_failover_target() {
+    let mut e = Env::new();
+    let w = e.account("work", None, None);
+    let p = e.account("personal", None, None);
+    drop_uuid(&w);
+    drop_uuid(&p);
+    e.reading(&w, 99.0, None, 0.0);
+    e.reading(&p, 10.0, None, 0.0);
+    e.failover(&[("work", &["personal"])]);
+    let d = policy::pick(&e.cfg, &e.ctx, "work", true);
+    assert_eq!((d.action, d.target.as_deref()), (Action::Switch, Some("personal")));
 }
 
 #[test]

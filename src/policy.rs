@@ -148,14 +148,13 @@ fn pick_inner(cfg: &Config, ctx: &Ctx, name: &str, refresh: bool) -> Decision {
     if mine.state != State::Hot {
         return Decision::stay(name, format!("{name} is {} ({})", mine.state.as_str(), fmt(&mine)));
     }
-    let my_uuid = me.uuid(ctx);
+    let my_key = me.usage_key(ctx);
     let mut options: Vec<((u8, f64), String, Assessment)> = vec![];
     let mut waits = vec![mine.resets_at.clone()];
     for other in cfg.failover_of(name) {
         let Some(acct) = accounts::by_name(cfg, ctx, other) else { continue };
-        let uuid = acct.uuid(ctx);
-        if uuid.is_none() || uuid == my_uuid {
-            continue; // unknown login, or the same login under another folder
+        if acct.usage_key(ctx) == my_key {
+            continue; // the same login under another folder
         }
         let a = assess(usage::reading(&acct, cfg, ctx, refresh, false).as_ref(), cfg, ctx.now);
         if a.state != State::Hot {

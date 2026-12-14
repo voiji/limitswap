@@ -19,7 +19,8 @@ const USAGE_URL: &str = "https://api.anthropic.com/api/oauth/usage";
 /// Wait after a failed call: 429s come in bursts near the limit.
 const BACKOFF_S: f64 = 300.0;
 
-/// One account's reading, as stored in `<state>/usage/<uuid>.json`.
+/// One account's reading, as stored in `<state>/usage/<key>.json`, where the
+/// key is `Account::usage_key`.
 /// The file format is shared with the Python version.
 #[derive(Clone, Debug, Default, Serialize, Deserialize)]
 pub struct Reading {
@@ -53,16 +54,16 @@ impl Reading {
     }
 }
 
-fn path(ctx: &Ctx, uuid: &str, ext: &str) -> PathBuf {
-    ctx.state_dir.join("usage").join(format!("{uuid}.{ext}"))
+fn path(ctx: &Ctx, key: &str, ext: &str) -> PathBuf {
+    ctx.state_dir.join("usage").join(format!("{key}.{ext}"))
 }
 
-pub fn load(ctx: &Ctx, uuid: &str) -> Option<Reading> {
-    serde_json::from_str(&std::fs::read_to_string(path(ctx, uuid, "json")).ok()?).ok()
+pub fn load(ctx: &Ctx, key: &str) -> Option<Reading> {
+    serde_json::from_str(&std::fs::read_to_string(path(ctx, key, "json")).ok()?).ok()
 }
 
-pub fn save(ctx: &Ctx, uuid: &str, r: &Reading) -> std::io::Result<()> {
-    write_atomic(&path(ctx, uuid, "json"), &serde_json::to_string_pretty(r)?)
+pub fn save(ctx: &Ctx, key: &str, r: &Reading) -> std::io::Result<()> {
+    write_atomic(&path(ctx, key, "json"), &serde_json::to_string_pretty(r)?)
 }
 
 // The endpoint request and this parser are adapted from claude-powernap
@@ -112,11 +113,11 @@ fn fetch(token: &str) -> Result<Reading, String> {
 }
 
 /// The newest reading for an account, polling the endpoint if it is due.
-/// None when the account has no UUID or no reading exists yet.
+/// None when no reading exists yet.
 pub fn reading(account: &Account, cfg: &Config, ctx: &Ctx, refresh: bool, force: bool) -> Option<Reading> {
-    let uuid = account.uuid(ctx)?;
+    let key = account.usage_key(ctx);
     let now = ctx.now;
-    let cur = load(ctx, &uuid);
+    let cur = load(ctx, &key);
     if let Some(r) = &cur {
         if r.is_manual() && r.expires_at.unwrap_or(0.0) > now {
             return cur;
@@ -128,7 +129,7 @@ pub fn reading(account: &Account, cfg: &Config, ctx: &Ctx, refresh: bool, force:
     if !refresh || !(due || force) || !ctx.network {
         return cur;
     }
-    let lock_path = path(ctx, &uuid, "lock");
+    let lock_path = path(ctx, &key, "lock");
     std::fs::create_dir_all(lock_path.parent()?).ok()?;
     let lock = File::create(&lock_path).ok()?;
     match lock.try_lock() {
@@ -137,7 +138,7 @@ pub fn reading(account: &Account, cfg: &Config, ctx: &Ctx, refresh: bool, force:
         Err(TryLockError::Error(_)) => return cur,
     }
     // Another process may have finished just before we got the lock.
-    let mut r = load(ctx, &uuid).unwrap_or_default();
+    let mut r = load(ctx, &key).unwrap_or_default();
     if !force && now - r.fetched_at.unwrap_or(0.0) < cfg.poll_interval_s {
         return Some(r);
     }
@@ -162,25 +163,13 @@ pub fn reading(account: &Account, cfg: &Config, ctx: &Ctx, refresh: bool, force:
         },
     }
     r.checked_at = Some(now);
-    let _ = save(ctx, &uuid, &r);
+    let _ = save(ctx, &key, &r);
     Some(r)
 }
 
 /// A fake reading that wins over the endpoint until it expires.
-/// The uuid that keys an account's stored reading, or an error that names
-/// the missing field and the file it was read from.
-fn require_uuid(account: &Account, ctx: &Ctx) -> Result<String, String> {
-    account.uuid(ctx).ok_or_else(|| {
-        format!(
-            "{}: no oauthAccount.accountUuid in {}, so no reading can be stored for it",
-            account.name,
-            account.state_file(ctx).display()
-        )
-    })
-}
-
 pub fn set_manual(account: &Account, ctx: &Ctx, pct: f64, weekly: Option<f64>, minutes: f64) -> Result<Reading, String> {
-    let uuid = require_uuid(account, ctx)?;
+    let key = account.usage_key(ctx);
     let r = Reading {
         source: Some("manual".into()),
         pct: Some(pct),
@@ -190,18 +179,18 @@ pub fn set_manual(account: &Account, ctx: &Ctx, pct: f64, weekly: Option<f64>, m
         account: Some(account.name.clone()),
         ..Default::default()
     };
-    let file = path(ctx, &uuid, "json");
-    save(ctx, &uuid, &r).map_err(|e| format!("{}: cannot write {}: {e}", account.name, file.display()))?;
+    let file = path(ctx, &key, "json");
+    save(ctx, &key, &r).map_err(|e| format!("{}: cannot write {}: {e}", account.name, file.display()))?;
     Ok(r)
 }
 
 /// Remove the account's manual reading. Ok(false) means there was none.
 pub fn clear_manual(account: &Account, ctx: &Ctx) -> Result<bool, String> {
-    let uuid = require_uuid(account, ctx)?;
-    if !load(ctx, &uuid).is_some_and(|r| r.is_manual()) {
+    let key = account.usage_key(ctx);
+    if !load(ctx, &key).is_some_and(|r| r.is_manual()) {
         return Ok(false);
     }
-    let file = path(ctx, &uuid, "json");
+    let file = path(ctx, &key, "json");
     std::fs::remove_file(&file).map_err(|e| format!("{}: cannot remove {}: {e}", account.name, file.display()))?;
     Ok(true)
 }
