@@ -167,7 +167,20 @@ pub fn reading(account: &Account, cfg: &Config, ctx: &Ctx, refresh: bool, force:
 }
 
 /// A fake reading that wins over the endpoint until it expires.
-pub fn set_manual(account: &Account, ctx: &Ctx, pct: f64, weekly: Option<f64>, minutes: f64) -> Option<Reading> {
+/// The uuid that keys an account's stored reading, or an error that names
+/// the missing field and the file it was read from.
+fn require_uuid(account: &Account, ctx: &Ctx) -> Result<String, String> {
+    account.uuid(ctx).ok_or_else(|| {
+        format!(
+            "{}: no oauthAccount.accountUuid in {}, so no reading can be stored for it",
+            account.name,
+            account.state_file(ctx).display()
+        )
+    })
+}
+
+pub fn set_manual(account: &Account, ctx: &Ctx, pct: f64, weekly: Option<f64>, minutes: f64) -> Result<Reading, String> {
+    let uuid = require_uuid(account, ctx)?;
     let r = Reading {
         source: Some("manual".into()),
         pct: Some(pct),
@@ -177,16 +190,20 @@ pub fn set_manual(account: &Account, ctx: &Ctx, pct: f64, weekly: Option<f64>, m
         account: Some(account.name.clone()),
         ..Default::default()
     };
-    save(ctx, &account.uuid(ctx)?, &r).ok()?;
-    Some(r)
+    let file = path(ctx, &uuid, "json");
+    save(ctx, &uuid, &r).map_err(|e| format!("{}: cannot write {}: {e}", account.name, file.display()))?;
+    Ok(r)
 }
 
-pub fn clear_manual(account: &Account, ctx: &Ctx) {
-    if let Some(uuid) = account.uuid(ctx) {
-        if load(ctx, &uuid).is_some_and(|r| r.is_manual()) {
-            let _ = std::fs::remove_file(path(ctx, &uuid, "json"));
-        }
+/// Remove the account's manual reading. Ok(false) means there was none.
+pub fn clear_manual(account: &Account, ctx: &Ctx) -> Result<bool, String> {
+    let uuid = require_uuid(account, ctx)?;
+    if !load(ctx, &uuid).is_some_and(|r| r.is_manual()) {
+        return Ok(false);
     }
+    let file = path(ctx, &uuid, "json");
+    std::fs::remove_file(&file).map_err(|e| format!("{}: cannot remove {}: {e}", account.name, file.display()))?;
+    Ok(true)
 }
 
 pub fn parse_time(iso: Option<&str>) -> Option<Timestamp> {

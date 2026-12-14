@@ -245,12 +245,21 @@ fn run(cmd: Cmd, ctx: &Ctx) -> Result<u8, Box<dyn std::error::Error>> {
                 eprintln!("limitswap: no account '{account}'");
                 return Ok(2);
             };
-            if clear {
-                usage::clear_manual(&a, ctx);
-                println!("{}: manual reading cleared", a.name);
+            let done = if clear {
+                usage::clear_manual(&a, ctx).map(|removed| match removed {
+                    true => format!("{}: manual reading cleared", a.name),
+                    false => format!("{}: no manual reading to clear", a.name),
+                })
             } else {
-                usage::set_manual(&a, ctx, pct, weekly, minutes);
-                println!("{}: treated as {}% for {} min", a.name, policy::fmt_g(pct), policy::fmt_g(minutes));
+                usage::set_manual(&a, ctx, pct, weekly, minutes)
+                    .map(|_| format!("{}: treated as {}% for {} min", a.name, policy::fmt_g(pct), policy::fmt_g(minutes)))
+            };
+            match done {
+                Ok(msg) => println!("{msg}"),
+                Err(e) => {
+                    eprintln!("limitswap: {e}");
+                    return Ok(1);
+                }
             }
         }
         Cmd::Naps { json: as_json, clear_due } => {
