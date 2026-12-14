@@ -3,6 +3,7 @@
 mod accounts;
 mod config;
 mod ctx;
+mod handoff;
 mod hook;
 mod install;
 mod nap;

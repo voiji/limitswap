@@ -437,7 +437,140 @@ fn no_nap_when_delegation_is_possible() {
     let t = text(&e.hook("prompt", json!({"session_id": "s3"})), "additionalContext");
     assert!(!t.contains("PAUSE"));
     assert!(t.contains("delegate_task"));
-    assert!(e.hook("post", json!({"session_id": "s3"})).is_none());
+    let post = text(&e.hook("post", json!({"session_id": "s3"})), "additionalContext");
+    assert!(!post.contains("PAUSE"), "{post}");
+}
+
+// ---- Handoff: a running session on a hot account, with room elsewhere ----
+
+#[test]
+fn handoff_notice_once_under_t3() {
+    let (mut e, w, p) = hook_env();
+    e.ctx.under_t3 = true;
+    e.reading(&w, 94.0, None, 0.0);
+    e.reading(&p, 10.0, None, 0.0);
+    let t = text(&e.hook("post", json!({"session_id": "h1"})), "additionalContext");
+    assert!(t.contains("HANDOFF"), "{t}");
+    assert!(t.contains("delegate_task"), "{t}");
+    assert!(t.contains("\"claudeAgent_personal\""), "{t}");
+    assert!(t.contains(&e.ctx.state_dir.join("checkpoints/h1.md").to_string_lossy().to_string()), "{t}");
+    assert!(e.hook("post", json!({"session_id": "h1"})).is_none()); // once
+    // Another session on the same account gets its own notice.
+    assert!(text(&e.hook("post", json!({"session_id": "h2"})), "additionalContext").contains("HANDOFF"));
+}
+
+#[test]
+fn handoff_notice_outside_t3_tells_the_user() {
+    let (e, w, p) = hook_env();
+    e.reading(&w, 94.0, None, 0.0);
+    e.reading(&p, 10.0, None, 0.0);
+    let t = text(&e.hook("post", json!({"session_id": "h3"})), "additionalContext");
+    assert!(t.contains("HANDOFF"), "{t}");
+    assert!(t.contains("personal"), "{t}");
+    assert!(!t.contains("delegate_task"), "{t}");
+}
+
+#[test]
+fn handoff_notice_returns_after_the_account_cools_down() {
+    let (e, w, p) = hook_env();
+    e.reading(&p, 10.0, None, 0.0);
+    e.reading(&w, 94.0, None, 0.0);
+    assert!(e.hook("post", json!({"session_id": "h4"})).is_some());
+    e.reading(&w, 20.0, None, 0.0);
+    assert!(e.hook("post", json!({"session_id": "h4"})).is_none());
+    e.reading(&w, 94.0, None, 0.0);
+    assert!(text(&e.hook("post", json!({"session_id": "h4"})), "additionalContext").contains("HANDOFF"));
+}
+
+#[test]
+fn subagent_gets_no_handoff_notice() {
+    let (e, w, p) = hook_env();
+    e.reading(&w, 94.0, None, 0.0);
+    e.reading(&p, 10.0, None, 0.0);
+    assert!(e.hook("post", json!({"session_id": "h5", "agent_id": "agent-1"})).is_none());
+    // The parent still gets it.
+    assert!(e.hook("post", json!({"session_id": "h5"})).is_some());
+}
+
+#[test]
+fn nap_follows_a_handoff_when_the_target_fills_up() {
+    let (e, w, p) = hook_env();
+    e.reading(&w, 94.0, Some("2999-01-01T10:00:00Z"), 0.0);
+    e.reading(&p, 10.0, None, 0.0);
+    assert!(text(&e.hook("post", json!({"session_id": "h6"})), "additionalContext").contains("HANDOFF"));
+    e.reading(&p, 97.0, Some("2999-01-01T11:00:00Z"), 0.0);
+    assert!(text(&e.hook("post", json!({"session_id": "h6"})), "additionalContext").contains("PAUSE"));
+}
+
+#[test]
+fn pi_handoff_spawns_a_child_on_the_other_account() {
+    let e = pi_env(95.0, 10.0);
+    let t = text(&e.hook("post", json!({"session_id": "h7", "tool_name": "bash"})), "additionalContext");
+    assert!(t.contains("HANDOFF"), "{t}");
+    assert!(t.contains("spawn"), "{t}");
+    assert!(t.contains("claude-acct/personal/"), "{t}");
+    assert!(!t.contains("delegate_task"), "{t}");
+}
+
+#[test]
+fn handoff_step_from_the_configuration_wins() {
+    let (mut e, w, p) = hook_env();
+    e.ctx.under_t3 = true;
+    e.cfg.handoff_step = Some("Run `orch start --account {target} --provider {provider} --task 'read {checkpoint}'` (from {account}, session {session}).".into());
+    e.reading(&w, 94.0, None, 0.0);
+    e.reading(&p, 10.0, None, 0.0);
+    let t = text(&e.hook("post", json!({"session_id": "h8"})), "additionalContext");
+    let cp = e.ctx.state_dir.join("checkpoints/h8.md").to_string_lossy().to_string();
+    assert!(t.contains(&format!("3. Run `orch start --account personal --provider claudeAgent_personal --task 'read {cp}'` (from work, session h8).")), "{t}");
+    assert!(!t.contains("delegate_task"), "{t}");
+}
+
+#[test]
+fn handoff_step_is_read_from_the_config_file() {
+    let e = Env::new();
+    std::fs::write(&e.ctx.config_path, r#"{"handoff_step": "Run x {target}."}"#).unwrap();
+    let cfg = Config::load(&e.ctx).unwrap();
+    assert_eq!(cfg.handoff_step.as_deref(), Some("Run x {target}."));
+    assert!(!cfg.extra.contains_key("handoff_step"));
+}
+
+// ---- A reading with a weekly value but no 5-hour window ----------------
+
+#[test]
+fn weekly_only_reading_is_known() {
+    let cfg = Config::default();
+    let r = Reading { pct: None, weekly_pct: Some(89.0), ..fresh(0.0) };
+    let a = policy::assess(Some(&r), &cfg, NOW);
+    assert_eq!(a.state, State::Cool);
+    assert_eq!(a.pct, Some(0.0));
+    assert_eq!(a.weekly_pct, Some(89.0));
+    let full = Reading { pct: None, weekly_pct: Some(96.0), ..fresh(0.0) };
+    assert_eq!(policy::assess(Some(&full), &cfg, NOW).state, State::Hot);
+}
+
+#[test]
+fn reading_with_neither_value_is_still_unknown() {
+    let r = Reading { pct: None, ..fresh(0.0) };
+    assert_eq!(policy::assess(Some(&r), &Config::default(), NOW).state, State::Unknown);
+}
+
+#[test]
+fn endpoint_body_without_a_five_hour_window_parses_the_weekly_value() {
+    let r = usage::parse(&json!({
+        "five_hour": null,
+        "seven_day": {"utilization": 89.0, "resets_at": "2026-12-16T18:00:00+00:00"},
+    }));
+    assert_eq!(r.pct, None);
+    assert_eq!(r.weekly_pct, Some(89.0));
+}
+
+#[test]
+fn weekly_full_target_without_a_window_is_not_picked() {
+    let (e, w, p) = hook_env();
+    e.reading(&w, 94.0, Some("2999-01-01T10:00:00Z"), 0.0);
+    let r = Reading { pct: None, weekly_pct: Some(96.0), weekly_resets_at: Some("2999-01-02T10:00:00Z".into()), ..fresh(0.0) };
+    usage::save(&e.ctx, &p.usage_key(&e.ctx), &r).unwrap();
+    assert_eq!(policy::pick(&e.cfg, &e.ctx, "work", false).action, Action::Nap);
 }
 
 #[test]
