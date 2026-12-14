@@ -2,7 +2,8 @@
 //!
 //! Claude Code keeps one login per config folder (CLAUDE_CONFIG_DIR, default
 //! ~/.claude). Two folders can hold the same login, so everything downstream
-//! is keyed by the account UUID, never by the folder.
+//! is keyed by the account UUID, not by the folder. A folder without a UUID
+//! (a setup-token login) is keyed by its path: see `Account::usage_key`.
 
 use indexmap::IndexMap;
 use serde_json::Value;
@@ -42,7 +43,7 @@ impl Account {
 
     /// Claude Code keeps ~/.claude.json outside the folder for the default
     /// folder, and <dir>/.claude.json inside it for any other folder.
-    pub fn state_file(&self, ctx: &Ctx) -> PathBuf {
+    fn state_file(&self, ctx: &Ctx) -> PathBuf {
         if self.is_default(ctx) {
             ctx.home.join(".claude.json")
         } else {
@@ -54,9 +55,22 @@ impl Account {
         if self.is_default(ctx) {
             return KEYCHAIN_PREFIX.to_string();
         }
+        format!("{KEYCHAIN_PREFIX}-{}", self.dir_hash(4))
+    }
+
+    /// The first `bytes` bytes of SHA-256 of the folder path, as hex.
+    fn dir_hash(&self, bytes: usize) -> String {
         let digest = Sha256::digest(self.config_dir.to_string_lossy().as_bytes());
-        let hex: String = digest.iter().take(4).map(|b| format!("{b:02x}")).collect();
-        format!("{KEYCHAIN_PREFIX}-{hex}")
+        digest.iter().take(bytes).map(|b| format!("{b:02x}")).collect()
+    }
+
+    /// The key that the account's stored reading is filed under.
+    ///
+    /// The account UUID when .claude.json has one, so two folders with the
+    /// same login share a reading. A folder logged in with a setup token has
+    /// no UUID: its key is derived from the folder path instead.
+    pub fn usage_key(&self, ctx: &Ctx) -> String {
+        self.uuid(ctx).unwrap_or_else(|| format!("dir-{}", self.dir_hash(8)))
     }
 
     pub fn uuid(&self, ctx: &Ctx) -> Option<String> {
