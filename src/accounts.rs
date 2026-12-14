@@ -42,7 +42,7 @@ impl Account {
 
     /// Claude Code keeps ~/.claude.json outside the folder for the default
     /// folder, and <dir>/.claude.json inside it for any other folder.
-    fn state_file(&self, ctx: &Ctx) -> PathBuf {
+    pub fn state_file(&self, ctx: &Ctx) -> PathBuf {
         if self.is_default(ctx) {
             ctx.home.join(".claude.json")
         } else {

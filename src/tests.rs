@@ -236,10 +236,33 @@ fn manual_reading_wins_over_endpoint() {
     let w = e.account("work", None, None);
     let p = e.account("personal", None, None);
     e.reading(&p, 10.0, None, 0.0);
-    usage::set_manual(&w, &e.ctx, 100.0, None, 30.0);
+    usage::set_manual(&w, &e.ctx, 100.0, None, 30.0).unwrap();
     e.failover(&[("work", &["personal"])]);
     // network is off in tests, so a pass here also proves no fetch was needed
     assert_eq!(policy::pick(&e.cfg, &e.ctx, "work", true).action, Action::Switch);
+}
+
+/// A folder logged in with a setup token has credentials but no
+/// oauthAccount.accountUuid. A manual reading is keyed by that uuid, so
+/// set must fail and name the missing field instead of storing nothing.
+#[test]
+fn manual_reading_without_uuid_is_an_error() {
+    let mut e = Env::new();
+    let w = e.account("work", None, None);
+    std::fs::write(w.config_dir.join(".claude.json"), json!({}).to_string()).unwrap();
+    let err = usage::set_manual(&w, &e.ctx, 100.0, None, 30.0).unwrap_err();
+    assert!(err.contains("accountUuid"), "{err}");
+    assert!(err.contains(".claude.json"), "{err}");
+    assert!(usage::clear_manual(&w, &e.ctx).unwrap_err().contains("accountUuid"));
+}
+
+#[test]
+fn clear_manual_reports_whether_it_removed_a_reading() {
+    let mut e = Env::new();
+    let w = e.account("work", None, None);
+    assert_eq!(usage::clear_manual(&w, &e.ctx), Ok(false));
+    usage::set_manual(&w, &e.ctx, 100.0, None, 30.0).unwrap();
+    assert_eq!(usage::clear_manual(&w, &e.ctx), Ok(true));
 }
 
 // ------------------------------------------------------------------ resume time
@@ -264,7 +287,7 @@ fn unknown_reset_waits_one_hour() {
 fn manual_reading_resets_when_it_expires() {
     let mut e = Env::new();
     let w = e.account("work", None, None);
-    usage::set_manual(&w, &e.ctx, 100.0, None, 30.0);
+    usage::set_manual(&w, &e.ctx, 100.0, None, 30.0).unwrap();
     let d = policy::pick(&e.cfg, &e.ctx, "work", true);
     assert_eq!(d.action, Action::Nap);
     let delta = usage::ts_secs(d.resume_at.as_deref()) - NOW;
