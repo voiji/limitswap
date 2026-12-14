@@ -32,6 +32,11 @@ pub struct Config {
     pub failover: IndexMap<String, Vec<String>>,
     /// name -> T3 providerInstanceId, when T3's own settings are not enough.
     pub t3_providers: IndexMap<String, String>,
+    /// Step 3 of the handoff notice, for a harness with its own way to start
+    /// work on another account. Fills in {account}, {target}, {provider},
+    /// {checkpoint} and {session}. Unset: T3, Pi or "tell the user".
+    #[serde(skip_serializing_if = "Option::is_none")]
+    pub handoff_step: Option<String>,
     #[serde(flatten)]
     pub extra: serde_json::Map<String, serde_json::Value>,
 }
@@ -47,6 +52,7 @@ impl Default for Config {
             accounts: IndexMap::new(),
             failover: IndexMap::new(),
             t3_providers: IndexMap::new(),
+            handoff_step: None,
             extra: serde_json::Map::new(),
         }
     }

@@ -11,7 +11,9 @@
 //!
 //! Under T3 Code, a hot account cannot start native subagents: the hook denies
 //! the call and names the T3 provider to use with delegate_task instead. When
-//! no account has room, the session gets the nap protocol (see nap.rs).
+//! no account has room, the session gets the nap protocol (see nap.rs). When
+//! only this account is hot, a running session gets one handoff notice
+//! (see handoff.rs).
 //! Every handler returns the `hookSpecificOutput` object, or None to stay
 //! silent. Any error or panic lets the call through: a broken limitswap must
 //! never block work.
@@ -22,6 +24,7 @@ use std::io::{Read, Write};
 use crate::accounts;
 use crate::config::Config;
 use crate::ctx::Ctx;
+use crate::handoff;
 use crate::nap::{self, Notice};
 use crate::policy::{self, Action, Decision};
 
@@ -156,29 +159,48 @@ pub fn pretool(event: &Value, cfg: &Config, ctx: &Ctx) -> Option<Value> {
     None
 }
 
-/// After any tool: only the nap protocol. Switching happens at spawn time.
+/// After any tool: the handoff notice once when this account is hot and
+/// another has room, else the nap protocol when no account has room. New
+/// subagents switch at spawn time; this running session cannot.
 pub fn post(event: &Value, cfg: &Config, ctx: &Ctx) -> Option<Value> {
     let me = accounts::current(cfg, ctx)?;
     let d = policy::pick(cfg, ctx, &me.name, true);
-    if d.action != Action::Nap {
-        nap::clear(ctx, session_id(event));
-        return None;
-    }
-    // The long notice once; then quiet on every tool call until the next
-    // prompt, so the agent can write the checkpoint and schedule. A subagent
-    // still running is told to stop on every tool call.
-    if !in_subagent(event)
-        && session_id(event).and_then(|s| nap::load(ctx, s)).is_some_and(|r| nap::is_pending(ctx, &r))
-    {
-        return None;
-    }
+    let sid = session_id(event);
     let name = event.get("hook_event_name").and_then(Value::as_str).unwrap_or("PostToolUse");
-    nap_or_clear(ctx, event, &d, name)
+    match d.action {
+        Action::Stay => {
+            handoff::clear(ctx, sid);
+            nap::clear(ctx, sid);
+            None
+        }
+        Action::Switch => {
+            nap::clear(ctx, sid);
+            // A subagent finishes its own step; the parent hands off the task.
+            let sid = sid.filter(|_| !in_subagent(event))?;
+            if !handoff::first_notice(ctx, sid) {
+                return None;
+            }
+            out(name, json!({ "additionalContext": handoff::text(cfg, ctx, sid, &d) }))
+        }
+        Action::Nap => {
+            handoff::clear(ctx, sid);
+            // The long notice once; then quiet on every tool call until the
+            // next prompt, so the agent can write the checkpoint and schedule.
+            // A subagent still running is told to stop on every tool call.
+            if !in_subagent(event) && sid.and_then(|s| nap::load(ctx, s)).is_some_and(|r| nap::is_pending(ctx, &r)) {
+                return None;
+            }
+            nap_or_clear(ctx, event, &d, name)
+        }
+    }
 }
 
 pub fn prompt(event: &Value, cfg: &Config, ctx: &Ctx) -> Option<Value> {
     let me = accounts::current(cfg, ctx)?;
     let d = policy::pick(cfg, ctx, &me.name, true);
+    if d.action != Action::Switch {
+        handoff::clear(ctx, session_id(event));
+    }
     if let Some(o) = nap_or_clear(ctx, event, &d, "UserPromptSubmit") {
         return Some(o);
     }

@@ -57,7 +57,9 @@ fn passed(iso: Option<&str>, now: f64) -> bool {
 }
 
 pub fn assess(r: Option<&Reading>, cfg: &Config, now: f64) -> Assessment {
-    let Some(r) = r.filter(|r| r.pct.is_some()) else {
+    // The endpoint leaves out the 5-hour value when no 5-hour window is open.
+    // A reading with only the weekly value is still a reading: 5h counts as 0%.
+    let Some(r) = r.filter(|r| r.pct.is_some() || r.weekly_pct.is_some()) else {
         let note = r.and_then(|r| r.error.clone()).unwrap_or("no reading yet".into());
         return Assessment::unknown(None, None, note);
     };

@@ -36,7 +36,7 @@ Use your judgment before you turn on failover. When work moves to another accoun
 ## Where it works
 
 - T3 Code, where each account is a T3 provider. A new subagent on a full account is blocked. The agent is told to start the same work with `delegate_task` on an account that has room.
-- Plain Claude Code. A session cannot move to another account from inside, so limitswap only warns.
+- Plain Claude Code. A session cannot move to another account from inside, so limitswap only warns. The agent writes a checkpoint and tells you to continue in a session on the other account.
 - Anything that starts `claude` as a command. `examples/claude-wrapper.sh` starts each new conversation on the account that `limitswap pick` names.
 - Pi, with Claude through the `claude-sdk` provider. See [Pi](#pi).
 
@@ -47,6 +47,32 @@ limitswap reads each account's usage from the same endpoint as Claude Code's `/u
 Old readings count for less. A reading older than 10 minutes makes the account hot 10 points sooner. After an hour, a hot reading stays hot until the limit resets, and a cool one counts as unknown.
 
 When the current account is hot, limitswap picks the account with the lowest known usage from its failover list. It never picks a hot account.
+
+## When a running session is on a hot account
+
+A running session cannot change accounts. Without a warning, it works on until its account reaches the limit, and then the turn fails. So when the account becomes hot and another account has room, the session gets one handoff notice after its next tool call:
+
+```text
+[limitswap] HANDOFF: work is hot (5h 94%, session limit); personal is cool (5h 0%, week 89%). ...
+1. Finish or safely stop the current step. Do not start a long new step.
+2. Write a checkpoint to ~/.cache/limitswap/checkpoints/<session>.md ...
+3. Call the T3 delegate_task tool with target.providerInstanceId = "..." ...
+4. Tell the user that the work continues on personal in the delegated task, then end your turn.
+```
+
+If the task is almost done, the agent finishes it on the hot account. Step 3 depends on the harness:
+
+- T3: the agent continues with `delegate_task` on the other account's provider.
+- Pi: the agent calls `spawn` with the checkpoint task, and the child runs on the other account.
+- Anything else: the agent tells you to continue in a new session on the other account.
+
+If your harness has its own way to start work on another account, set `handoff_step` in the configuration. It replaces step 3 in every harness. limitswap fills in `{account}`, `{target}`, `{provider}`, `{checkpoint}` and `{session}`:
+
+```json
+{ "handoff_step": "Run `my-orchestrator start --account {target} --task 'read {checkpoint} and continue'`." }
+```
+
+The notice comes once per session. It comes again only after the account cooled down and became hot again. A subagent does not get it, because its parent hands off the task.
 
 ## When every account is full
 
@@ -94,13 +120,13 @@ limitswap set work --clear
 limitswap naps [--json] [--clear-due]        # paused sessions
 ```
 
-The configuration is `~/.config/limitswap/config.json`. Besides `accounts` and `failover`, you can set `threshold_pct` (85), `weekly_threshold_pct` (95), `poll_interval_s` (120) and `t3_providers` (read from T3 by default).
+The configuration is `~/.config/limitswap/config.json`. Besides `accounts` and `failover`, you can set `threshold_pct` (85), `weekly_threshold_pct` (95), `poll_interval_s` (120), `t3_providers` (read from T3 by default) and `handoff_step` (see [When a running session is on a hot account](#when-a-running-session-is-on-a-hot-account)).
 
 ## Limits
 
 - Anthropic does not document the usage endpoint, so it can change. If it fails, limitswap keeps the last reading for a while, then treats the account as unknown.
 - limitswap never refreshes a login token. A refresh breaks the Claude Code session that owns the token. An account that sat idle until its token expired shows as unknown until you use it.
-- A running session keeps its account. Only new subagents, delegated tasks and new conversations move.
+- A running session keeps its account. Only new subagents, delegated tasks and new conversations move. The handoff notice asks the agent to move the rest of the task, but the agent decides when.
 - One hook runs after every tool call. It takes about 10 ms on macOS.
 - If a hook fails, it lets the call through and writes the error to `~/.cache/limitswap/hook.log`.
 
