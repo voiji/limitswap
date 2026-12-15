@@ -92,7 +92,9 @@ pub fn parse(body: &Value) -> Reading {
 
 fn fetch(token: &str) -> Result<Reading, String> {
     let agent: ureq::Agent = ureq::Agent::config_builder()
-        .timeout_global(Some(Duration::from_secs(10)))
+        // Hooks time out at 20 s and a hot account polls itself plus each failover
+        // in turn: keep (1 + failovers) x this under 20 s.
+        .timeout_global(Some(Duration::from_secs(5)))
         // Ignore http(s)_proxy: a local debugging proxy breaks certificate checks.
         .proxy(None)
         .user_agent(format!("limitswap/{}", env!("CARGO_PKG_VERSION")))
