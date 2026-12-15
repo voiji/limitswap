@@ -20,6 +20,8 @@ pub struct Ctx {
     pub under_t3: bool,
     /// A hook run with --harness pi: Pi wording, account from the Pi record.
     pub pi: bool,
+    /// T3_MCP_URL or T3CODE_THREAD_ID is set. With `pi`, the session runs under T3.
+    pub t3_env: bool,
     /// Seconds since the Unix epoch, read once per run.
     pub now: f64,
     /// False in tests: never read tokens or call the endpoint.
@@ -47,6 +49,7 @@ impl Ctx {
             under_t3: env("CLAUDE_CODE_ENTRYPOINT").as_deref() == Some("t3-code")
                 || env("T3CODE_THREAD_ID").is_some(),
             pi: false,
+            t3_env: env("T3_MCP_URL").is_some() || env("T3CODE_THREAD_ID").is_some(),
             now: epoch_now(),
             network: true,
             home,

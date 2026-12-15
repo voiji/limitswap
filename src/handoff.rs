@@ -78,6 +78,19 @@ pub fn text(cfg: &Config, ctx: &Ctx, sid: &str, d: &Decision) -> String {
             "4. Tell the user that the work continues on {target} in the delegated task, then \
              end your turn."
         ));
+    } else if ctx.pi && ctx.t3_env {
+        // spawn-guard refuses a top-level spawn under T3: delegate instead.
+        lines.push(format!(
+            "3. Call mcp__t3-code__delegate_task with a task that says: read the checkpoint at {} \
+             and continue the work from where it left off, and target: {{ model: \
+             \"claude-acct/{target}/<model>\", options: {{ thinking: \"<level>\" }} }}.",
+            checkpoint.display()
+        ));
+        lines.push(format!(
+            "4. Tell the user that the work continues on {target} in the delegated task. Do no \
+             more work on {} in this session.",
+            d.account
+        ));
     } else if ctx.pi {
         // claude-for-pi starts a new conversation on the account limitswap
         // picks; a claude-acct model fixes the account, so name the target.

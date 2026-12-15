@@ -63,7 +63,7 @@ A running session cannot change accounts. Without a warning, it works on until i
 If the task is almost done, the agent finishes it on the hot account. Step 3 depends on the harness:
 
 - T3: the agent continues with `delegate_task` on the other account's provider.
-- Pi: the agent calls `spawn` with the checkpoint task, and the child runs on the other account.
+- Pi: the agent calls `spawn` with the checkpoint task, and the child runs on the other account. In a Pi session under T3 (`T3_MCP_URL` or `T3CODE_THREAD_ID` set) it calls `mcp__t3-code__delegate_task` with `target: { model: "claude-acct/<target>/<model>", options: { thinking } }` instead.
 - Anything else: the agent tells you to continue in a new session on the other account.
 
 If your harness has its own way to start work on another account, set `handoff_step` in the configuration. It replaces step 3 in every harness. limitswap fills in `{account}`, `{target}`, `{provider}`, `{checkpoint}` and `{session}`:
@@ -103,11 +103,11 @@ limitswap pick --config-dir <folder> --print-dir --record-pid $PPID
 limitswap prints the folder to use and remembers it for that Pi process. Pi has no Claude Code hooks of its own, so an extension that runs hooks from the Pi process calls these two:
 
 ```text
-PreToolUse	spawn	all	limitswap hook pretool --harness pi --pi-pid $PPID
+PreToolUse	spawn|mcp__t3-code__delegate_task|mcp__t3_code__delegate_task	all	limitswap hook pretool --harness pi --pi-pid $PPID
 PostToolUse	.*	all	limitswap hook post --harness pi --pi-pid $PPID
 ```
 
-Then a pi-actors `spawn` on a full account starts the child on another account, with a note to the agent. A model that names its account, such as `claude-acct/work/claude-opus-5-5`, never moves: the shim adds `--keep`, and limitswap blocks a spawn on a full account with the model to use instead. When every account is full, `spawn` is blocked and the agent tells you when to run `pi --session <id>` again.
+Then a pi-actors `spawn` on a full account starts the child on another account, with a note to the agent. A model that names its account, such as `claude-acct/work/claude-opus-5-5`, never moves: the shim adds `--keep`, and limitswap blocks a spawn on a full account with the model to use instead. A T3 `delegate_task` from Pi is handled the same way, with the model read from `target.model` (a `delegate_task` with no model is left alone; one aimed at a claudeAgent `providerInstanceId` keeps the T3 redirect). `claude-acct/auto/<model>` does not name an account, so it gets the move note like any unpinned model. When every account is full, `spawn` and `delegate_task` are blocked and the agent tells you when to run `pi --session <id>` again.
 
 ## Commands
 
