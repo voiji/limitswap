@@ -6,7 +6,7 @@
 //!   limitswap hook prompt   (UserPromptSubmit)
 //!
 //! In Pi (pi-harness), the cc-hooks bridge runs the same commands with
-//! `--harness pi --pi-pid $PPID`: pretool on pi-actors `spawn`, post on every
+//! `--harness pi --pi-pid $PPID`: pretool on pi-actors `spawn` and T3 `delegate_task`, post on every
 //! tool. The account comes from the record in pirec.rs.
 //!
 //! Under T3 Code, a hot account cannot start native subagents: the hook denies
@@ -79,24 +79,44 @@ pub fn pretool(event: &Value, cfg: &Config, ctx: &Ctx) -> Option<Value> {
     // pi-actors `spawn` starts a child pi, whose first model call is a new
     // conversation. claude-for-pi moves new conversations by itself, so a
     // switch only informs; a nap blocks, as for Agent and Task.
-    if ctx.pi && tool == "spawn" {
+    // A pi delegate_task (T3) starts a child pi the same way, with the model in
+    // `target.model`. One aimed at a claudeAgent provider is a deliberate
+    // native-Claude delegation: it keeps the T3 redirect below.
+    let delegate = tool.ends_with("__delegate_task");
+    let to_claude = delegate && event
+        .pointer("/tool_input/target/providerInstanceId")
+        .and_then(Value::as_str)
+        .is_some_and(|i| accounts::t3_providers(cfg, ctx).values().any(|p| p == i));
+    if ctx.pi && (tool == "spawn" || (delegate && !to_claude)) {
         // claude-acct/<account>/<model> fixes the child's account: the shim
         // never moves it, so judge that account and name the model to use.
-        let model = event.pointer("/tool_input/model").and_then(Value::as_str).unwrap_or("");
+        // claude-acct/auto/<model> does not fix it: the child moves like any other.
+        let model_at = if delegate { "/tool_input/target/model" } else { "/tool_input/model" };
+        let model = event.pointer(model_at).and_then(Value::as_str).unwrap_or("");
         if let Some(rest) = model.strip_prefix("claude-acct/") {
             let (acct, m) = rest.split_once('/')?;
-            accounts::by_name(cfg, ctx, acct)?;
-            let d = policy::pick(cfg, ctx, acct, true);
-            return match (d.action, d.target.as_deref()) {
-                (Action::Switch, Some(t)) => out("PreToolUse", json!({
-                    "permissionDecision": "deny",
-                    "permissionDecisionReason": format!(
-                        "[limitswap] {}. Call spawn again with the same task and model \
-                         \"claude-acct/{t}/{m}\".", d.reason),
-                })),
-                (Action::Nap, _) => nap_deny(ctx, event, &d),
-                _ => None,
-            };
+            if acct != "auto" {
+                accounts::by_name(cfg, ctx, acct)?;
+                let d = policy::pick(cfg, ctx, acct, true);
+                return match (d.action, d.target.as_deref()) {
+                    (Action::Switch, Some(t)) => {
+                        let retry = if delegate {
+                            format!("Retry delegate_task with the same task and target.model \"claude-acct/{t}/{m}\".")
+                        } else {
+                            format!("Call spawn again with the same task and model \"claude-acct/{t}/{m}\".")
+                        };
+                        out("PreToolUse", json!({
+                            "permissionDecision": "deny",
+                            "permissionDecisionReason": format!("[limitswap] {}. {retry}", d.reason),
+                        }))
+                    }
+                    (Action::Nap, _) => nap_deny(ctx, event, &d),
+                    _ => None,
+                };
+            }
+        } else if delegate && model.is_empty() {
+            // No model: the child runs on its instance's own account, which never moves.
+            return None;
         }
         let me = accounts::current(cfg, ctx)?;
         let d = policy::pick(cfg, ctx, &me.name, true);
@@ -244,7 +264,7 @@ pub fn main_with_input(kind: &str, ctx: &Ctx, input: &str) -> i32 {
         let event: Value = if input.trim().is_empty() {
             json!({})
         } else {
-            serde_json::from_str(&input).map_err(|e| e.to_string())?
+            serde_json::from_str(input).map_err(|e| e.to_string())?
         };
         let cfg = Config::load(ctx).map_err(|e| e.to_string())?;
         Ok(handle(kind, &event, &cfg, ctx))

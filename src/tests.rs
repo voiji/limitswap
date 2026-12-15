@@ -45,6 +45,7 @@ impl Env {
             claude_config_dir: None,
             under_t3: false,
             pi: false,
+            t3_env: false,
             now: NOW,
             network: false,
         };
@@ -513,6 +514,18 @@ fn pi_handoff_spawns_a_child_on_the_other_account() {
 }
 
 #[test]
+fn pi_under_t3_handoff_delegates_with_a_target_model() {
+    let mut e = pi_env(95.0, 10.0);
+    e.ctx.t3_env = true;
+    let t = text(&e.hook("post", json!({"session_id": "h9", "tool_name": "bash"})), "additionalContext");
+    assert!(t.contains("mcp__t3-code__delegate_task"), "{t}");
+    assert!(t.contains("claude-acct/personal/<model>"), "{t}");
+    assert!(t.contains("thinking:"), "{t}");
+    assert!(t.contains("checkpoints/h9.md"), "{t}");
+    assert!(!t.contains("Call spawn") && !t.contains("providerInstanceId"), "{t}");
+}
+
+#[test]
 fn handoff_step_from_the_configuration_wins() {
     let (mut e, w, p) = hook_env();
     e.ctx.under_t3 = true;
@@ -912,4 +925,92 @@ fn pi_spawn_on_an_unknown_acct_is_allowed() {
     let e = pi_env(95.0, 10.0);
     assert!(e.hook("pretool", json!({"session_id": "s1", "tool_name": "spawn",
         "tool_input": {"model": "claude-acct/ghost/claude-opus-5-5"}})).is_none());
+}
+
+fn delegate(model: Option<&str>, provider: Option<&str>) -> Value {
+    let mut target = json!({});
+    if let Some(m) = model { target["model"] = json!(m); }
+    if let Some(p) = provider { target["providerInstanceId"] = json!(p); }
+    json!({"session_id": "s1", "cwd": "/p", "tool_name": "mcp__t3-code__delegate_task",
+        "tool_input": {"task": "x", "target": target}})
+}
+
+#[test]
+fn pi_delegate_on_a_hot_acct_model_is_redirected() {
+    let e = pi_env(95.0, 10.0);
+    let o = e.hook("pretool", delegate(Some("claude-acct/work/claude-opus-5-5"), None)).unwrap();
+    assert_eq!(o["permissionDecision"], "deny");
+    let r = o["permissionDecisionReason"].as_str().unwrap();
+    assert!(r.contains("target.model \"claude-acct/personal/claude-opus-5-5\""), "{r}");
+    assert!(!r.contains("providerInstanceId"), "{r}");
+}
+
+#[test]
+fn pi_delegate_on_a_cool_acct_model_is_allowed() {
+    let e = pi_env(95.0, 10.0);
+    assert!(e.hook("pretool", delegate(Some("claude-acct/personal/claude-opus-5-5"), None)).is_none());
+}
+
+#[test]
+fn pi_delegate_auto_model_gets_the_move_note() {
+    let e = pi_env(95.0, 10.0);
+    let o = e.hook("pretool", delegate(Some("claude-acct/auto/claude-sonnet-5-5"), None)).unwrap();
+    assert!(o.get("permissionDecision").is_none());
+    assert!(o["additionalContext"].as_str().unwrap().contains("personal"));
+}
+
+#[test]
+fn pi_spawn_auto_model_gets_the_move_note() {
+    let e = pi_env(95.0, 10.0);
+    let o = e.hook("pretool", json!({"session_id": "s1", "tool_name": "spawn",
+        "tool_input": {"model": "claude-acct/auto/claude-sonnet-5-5"}})).unwrap();
+    assert!(o.get("permissionDecision").is_none());
+    assert!(o["additionalContext"].as_str().unwrap().contains("personal"));
+}
+
+#[test]
+fn pi_spawn_auto_model_nap_is_denied() {
+    let e = pi_env(95.0, 95.0);
+    let o = e.hook("pretool", json!({"session_id": "s1", "cwd": "/p", "tool_name": "spawn",
+        "tool_input": {"model": "claude-acct/auto/claude-sonnet-5-5"}})).unwrap();
+    assert_eq!(o["permissionDecision"], "deny");
+}
+
+#[test]
+fn pi_delegate_nap_is_denied_for_both_aliases() {
+    for name in ["mcp__t3-code__delegate_task", "mcp__t3_code__delegate_task"] {
+        let e = pi_env(95.0, 95.0); // a nap already entered gets the short text
+        let mut ev = delegate(Some("claude-acct/auto/claude-sonnet-5-5"), None);
+        ev["tool_name"] = json!(name);
+        let o = e.hook("pretool", ev).unwrap();
+        assert_eq!(o["permissionDecision"], "deny", "{name}");
+        assert!(o["permissionDecisionReason"].as_str().unwrap().contains("PAUSE"), "{name}");
+    }
+}
+
+#[test]
+fn pi_delegate_to_a_claude_provider_keeps_the_t3_redirect() {
+    let mut e = pi_env(95.0, 10.0);
+    e.cfg.t3_providers.insert("work".into(), "claudeAgent".into());
+    e.cfg.t3_providers.insert("personal".into(), "claudeAgent_personal".into());
+    let o = e.hook("pretool", delegate(Some("claude-acct/auto/claude-sonnet-5-5"), Some("claudeAgent"))).unwrap();
+    assert_eq!(o["permissionDecision"], "deny");
+    assert!(o["permissionDecisionReason"].as_str().unwrap().contains("Retry delegate_task with target.providerInstanceId"));
+}
+
+#[test]
+fn pi_delegate_to_a_pi_provider_without_model_is_silent() {
+    let e = pi_env(95.0, 10.0);
+    assert!(e.hook("pretool", delegate(None, Some("pi"))).is_none());
+    assert!(e.hook("pretool", delegate(None, None)).is_none());
+}
+
+#[test]
+fn delegate_outside_pi_with_a_model_is_unchanged() {
+    let mut e = pi_env(95.0, 10.0);
+    e.ctx.pi = false;
+    e.cfg.t3_providers.insert("work".into(), "claudeAgent".into());
+    e.cfg.t3_providers.insert("personal".into(), "claudeAgent_personal".into());
+    let o = e.hook("pretool", delegate(Some("claude-acct/auto/x"), None)).unwrap();
+    assert!(o["permissionDecisionReason"].as_str().unwrap().contains("providerInstanceId"));
 }
