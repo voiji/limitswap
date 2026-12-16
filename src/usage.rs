@@ -71,9 +71,17 @@ pub fn save(ctx: &Ctx, key: &str, r: &Reading) -> std::io::Result<()> {
 /// Endpoint JSON -> the four numbers limitswap uses.
 pub fn parse(body: &Value) -> Reading {
     let mut r = Reading::default();
-    for lim in body.get("limits").and_then(Value::as_array).into_iter().flatten() {
+    for lim in body
+        .get("limits")
+        .and_then(Value::as_array)
+        .into_iter()
+        .flatten()
+    {
         let pct = lim.get("percent").and_then(Value::as_f64);
-        let at = lim.get("resets_at").and_then(Value::as_str).map(str::to_string);
+        let at = lim
+            .get("resets_at")
+            .and_then(Value::as_str)
+            .map(str::to_string);
         match lim.get("kind").and_then(Value::as_str) {
             Some("session") => (r.pct, r.resets_at) = (pct, at),
             Some("weekly_all") => (r.weekly_pct, r.weekly_resets_at) = (pct, at),
@@ -85,7 +93,8 @@ pub fn parse(body: &Value) -> Reading {
         r.pct = pick("five_hour", "utilization").and_then(|v| v.as_f64());
         r.resets_at = pick("five_hour", "resets_at").and_then(|v| v.as_str().map(str::to_string));
         r.weekly_pct = pick("seven_day", "utilization").and_then(|v| v.as_f64());
-        r.weekly_resets_at = pick("seven_day", "resets_at").and_then(|v| v.as_str().map(str::to_string));
+        r.weekly_resets_at =
+            pick("seven_day", "resets_at").and_then(|v| v.as_str().map(str::to_string));
     }
     r
 }
@@ -116,14 +125,21 @@ fn fetch(token: &str) -> Result<Reading, String> {
 
 /// The newest reading for an account, polling the endpoint if it is due.
 /// None when no reading exists yet.
-pub fn reading(account: &Account, cfg: &Config, ctx: &Ctx, refresh: bool, force: bool) -> Option<Reading> {
+pub fn reading(
+    account: &Account,
+    cfg: &Config,
+    ctx: &Ctx,
+    refresh: bool,
+    force: bool,
+) -> Option<Reading> {
     let key = account.usage_key(ctx);
     let now = ctx.now;
     let cur = load(ctx, &key);
-    if let Some(r) = &cur {
-        if r.is_manual() && r.expires_at.unwrap_or(0.0) > now {
-            return cur;
-        }
+    if let Some(r) = &cur
+        && r.is_manual()
+        && r.expires_at.unwrap_or(0.0) > now
+    {
+        return cur;
     }
     let c = cur.clone().unwrap_or_default();
     let due = now - c.fetched_at.unwrap_or(0.0) >= cfg.poll_interval_s
@@ -170,7 +186,13 @@ pub fn reading(account: &Account, cfg: &Config, ctx: &Ctx, refresh: bool, force:
 }
 
 /// A fake reading that wins over the endpoint until it expires.
-pub fn set_manual(account: &Account, ctx: &Ctx, pct: f64, weekly: Option<f64>, minutes: f64) -> Result<Reading, String> {
+pub fn set_manual(
+    account: &Account,
+    ctx: &Ctx,
+    pct: f64,
+    weekly: Option<f64>,
+    minutes: f64,
+) -> Result<Reading, String> {
     let key = account.usage_key(ctx);
     let r = Reading {
         source: Some("manual".into()),
@@ -182,7 +204,8 @@ pub fn set_manual(account: &Account, ctx: &Ctx, pct: f64, weekly: Option<f64>, m
         ..Default::default()
     };
     let file = path(ctx, &key, "json");
-    save(ctx, &key, &r).map_err(|e| format!("{}: cannot write {}: {e}", account.name, file.display()))?;
+    save(ctx, &key, &r)
+        .map_err(|e| format!("{}: cannot write {}: {e}", account.name, file.display()))?;
     Ok(r)
 }
 
@@ -193,7 +216,8 @@ pub fn clear_manual(account: &Account, ctx: &Ctx) -> Result<bool, String> {
         return Ok(false);
     }
     let file = path(ctx, &key, "json");
-    std::fs::remove_file(&file).map_err(|e| format!("{}: cannot remove {}: {e}", account.name, file.display()))?;
+    std::fs::remove_file(&file)
+        .map_err(|e| format!("{}: cannot remove {}: {e}", account.name, file.display()))?;
     Ok(true)
 }
 
@@ -202,5 +226,7 @@ pub fn parse_time(iso: Option<&str>) -> Option<Timestamp> {
 }
 
 pub fn ts_secs(iso: Option<&str>) -> f64 {
-    parse_time(iso).map(|t| t.as_millisecond() as f64 / 1000.0).unwrap_or(0.0)
+    parse_time(iso)
+        .map(|t| t.as_millisecond() as f64 / 1000.0)
+        .unwrap_or(0.0)
 }

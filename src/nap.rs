@@ -66,10 +66,10 @@ pub fn is_pending(ctx: &Ctx, rec: &Record) -> bool {
 
 /// Record the nap. Long for the first notice in a window, else Short.
 pub fn enter(ctx: &Ctx, sid: &str, d: &Decision, event: &Value) -> (Notice, Record) {
-    if let Some(rec) = load(ctx, sid) {
-        if is_pending(ctx, &rec) {
-            return (Notice::Short, rec);
-        }
+    if let Some(rec) = load(ctx, sid)
+        && is_pending(ctx, &rec)
+    {
+        return (Notice::Short, rec);
     }
     let field = |k: &str| event.get(k).and_then(Value::as_str).map(str::to_string);
     let rec = Record {
@@ -80,7 +80,14 @@ pub fn enter(ctx: &Ctx, sid: &str, d: &Decision, event: &Value) -> (Notice, Reco
         checkpoint: checkpoint_path(ctx, sid).to_string_lossy().into(),
         resume_at: d.resume_at.clone().unwrap_or_default(),
         reason: d.reason.clone(),
-        harness: if ctx.pi { "pi" } else if ctx.under_t3 { "t3" } else { "claude-code" }.into(),
+        harness: if ctx.pi {
+            "pi"
+        } else if ctx.under_t3 {
+            "t3"
+        } else {
+            "claude-code"
+        }
+        .into(),
         announced_at: ctx.now,
     };
     let _ = std::fs::create_dir_all(ctx.state_dir.join("checkpoints"));
@@ -92,7 +99,11 @@ pub fn enter(ctx: &Ctx, sid: &str, d: &Decision, event: &Value) -> (Notice, Reco
 
 fn local(iso: &str, fmt: &str) -> String {
     parse_time(Some(iso))
-        .map(|t| t.to_zoned_datetime(jiff::tz::TimeZone::system()).strftime(fmt).to_string())
+        .map(|t| {
+            t.to_zoned_datetime(jiff::tz::TimeZone::system())
+                .strftime(fmt)
+                .to_string()
+        })
         .unwrap_or_else(|| iso.to_string())
 }
 
@@ -158,7 +169,9 @@ pub fn long_text(rec: &Record) -> String {
         ));
     } else {
         lines.push(format!("3. {}", schedule_step(rec)));
-        lines.push(format!("4. Tell the user that you are pausing until {stamp}, then end your turn."));
+        lines.push(format!(
+            "4. Tell the user that you are pausing until {stamp}, then end your turn."
+        ));
     }
     lines.join("\n")
 }
@@ -202,7 +215,10 @@ pub fn listing(ctx: &Ctx) -> Vec<Record> {
 
 /// Delete records whose resume time passed. Returns how many.
 pub fn clear_due(ctx: &Ctx) -> usize {
-    let due: Vec<Record> = listing(ctx).into_iter().filter(|r| !is_pending(ctx, r)).collect();
+    let due: Vec<Record> = listing(ctx)
+        .into_iter()
+        .filter(|r| !is_pending(ctx, r))
+        .collect();
     for r in &due {
         clear(ctx, Some(&r.session_id));
     }

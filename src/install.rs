@@ -19,7 +19,11 @@ pub const MARKER: &str = "limitswap";
 const LEGACY_MARKER: &str = "# claude-baton";
 
 const EVENTS: [(&str, Option<&str>, &str); 4] = [
-    ("PreToolUse", Some("Agent|Task|mcp__t3-code__delegate_task"), "pretool"),
+    (
+        "PreToolUse",
+        Some("Agent|Task|mcp__t3-code__delegate_task"),
+        "pretool",
+    ),
     ("PostToolUse", None, "post"),
     ("PostToolUseFailure", None, "post"),
     ("UserPromptSubmit", None, "prompt"),
@@ -27,21 +31,37 @@ const EVENTS: [(&str, Option<&str>, &str); 4] = [
 
 fn command(exe: &Path, kind: &str) -> String {
     let exe = exe.to_string_lossy();
-    let exe = if exe.contains(char::is_whitespace) { format!("\"{exe}\"") } else { exe.into_owned() };
+    let exe = if exe.contains(char::is_whitespace) {
+        format!("\"{exe}\"")
+    } else {
+        exe.into_owned()
+    };
     format!("{exe} hook {kind} # {MARKER}")
 }
 
 pub fn strip(settings: &mut Value) {
-    let Some(hooks) = settings.get_mut("hooks").and_then(Value::as_object_mut) else { return };
+    let Some(hooks) = settings.get_mut("hooks").and_then(Value::as_object_mut) else {
+        return;
+    };
     let events: Vec<String> = hooks.keys().cloned().collect();
     for event in events {
-        let Some(groups) = hooks.get_mut(&event).and_then(Value::as_array_mut) else { continue };
+        let Some(groups) = hooks.get_mut(&event).and_then(Value::as_array_mut) else {
+            continue;
+        };
         for g in groups.iter_mut() {
             if let Some(list) = g.get_mut("hooks").and_then(Value::as_array_mut) {
-                list.retain(|h| !h.get("command").and_then(Value::as_str).is_some_and(|c| c.contains(MARKER) || c.contains(LEGACY_MARKER)));
+                list.retain(|h| {
+                    !h.get("command")
+                        .and_then(Value::as_str)
+                        .is_some_and(|c| c.contains(MARKER) || c.contains(LEGACY_MARKER))
+                });
             }
         }
-        groups.retain(|g| g.get("hooks").and_then(Value::as_array).is_some_and(|l| !l.is_empty()));
+        groups.retain(|g| {
+            g.get("hooks")
+                .and_then(Value::as_array)
+                .is_some_and(|l| !l.is_empty())
+        });
         if groups.is_empty() {
             hooks.remove(&event);
         }
@@ -58,24 +78,33 @@ pub fn apply(config_dir: &Path, exe: &Path, uninstall: bool, now: f64) -> std::i
     let mut settings: Value = match std::fs::read_to_string(&path) {
         Ok(text) => {
             let stamp = local_time(now, "%Y%m%d%H%M%S");
-            std::fs::write(path.with_file_name(format!("settings.json.limitswap-backup-{stamp}")), &text)?;
+            std::fs::write(
+                path.with_file_name(format!("settings.json.limitswap-backup-{stamp}")),
+                &text,
+            )?;
             serde_json::from_str(&text).map_err(std::io::Error::other)?
         }
         Err(_) => json!({}),
     };
     strip(&mut settings);
     if !uninstall {
-        let obj = settings.as_object_mut().ok_or_else(|| std::io::Error::other("settings.json is not an object"))?;
-        let hooks = obj.entry("hooks").or_insert_with(|| Value::Object(Map::new()));
+        let obj = settings
+            .as_object_mut()
+            .ok_or_else(|| std::io::Error::other("settings.json is not an object"))?;
+        let hooks = obj
+            .entry("hooks")
+            .or_insert_with(|| Value::Object(Map::new()));
         for (event, matcher, kind) in EVENTS {
             let mut group = json!({ "hooks": [{ "type": "command", "command": command(exe, kind), "timeout": 20 }] });
             if let Some(m) = matcher {
                 group = json!({ "matcher": m, "hooks": group["hooks"].clone() });
             }
-            if let Some(list) = hooks.as_object_mut().map(|h| h.entry(event).or_insert_with(|| json!([]))) {
-                if let Some(arr) = list.as_array_mut() {
-                    arr.push(group);
-                }
+            if let Some(list) = hooks
+                .as_object_mut()
+                .map(|h| h.entry(event).or_insert_with(|| json!([])))
+                && let Some(arr) = list.as_array_mut()
+            {
+                arr.push(group);
             }
         }
     }
@@ -96,12 +125,21 @@ pub fn run(ctx: &Ctx, dirs: &[PathBuf], uninstall: bool) -> std::io::Result<()> 
     let mut seen = HashSet::new();
     for d in dirs {
         let d = expand(&ctx.home, &d.to_string_lossy());
-        let real = std::fs::canonicalize(d.join("settings.json")).unwrap_or(d.join("settings.json"));
+        let real =
+            std::fs::canonicalize(d.join("settings.json")).unwrap_or(d.join("settings.json"));
         if !seen.insert(real) {
             continue;
         }
         let path = apply(&d, &exe, uninstall, epoch_now())?;
-        println!("{} {}", if uninstall { "removed from" } else { "installed in" }, path.display());
+        println!(
+            "{} {}",
+            if uninstall {
+                "removed from"
+            } else {
+                "installed in"
+            },
+            path.display()
+        );
     }
     Ok(())
 }
