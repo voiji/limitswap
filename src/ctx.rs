@@ -1,4 +1,4 @@
-//! Everything limitswap reads from the outside world, gathered in one place.
+//! Everything workshift reads from the outside world, gathered in one place.
 //!
 //! The Python version read environment variables and the clock wherever it
 //! needed them. Here `main` builds one `Ctx` and passes it down, so a test can
@@ -38,11 +38,17 @@ impl Ctx {
         let env = |k: &str| std::env::var(k).ok().filter(|v| !v.is_empty());
         let home = env("HOME").map(PathBuf::from).unwrap_or_else(|| PathBuf::from("/"));
         migrate_legacy(&home);
-        let path = |k: &str, default: PathBuf| env(k).map(|v| expand(&home, &v)).unwrap_or(default);
+        // The LIMITSWAP_* names still work in 0.5.x; the WORKSHIFT_* name wins.
+        let path = |k: &str, default: PathBuf| {
+            env(k)
+                .or_else(|| env(&k.replacen("WORKSHIFT_", "LIMITSWAP_", 1)))
+                .map(|v| expand(&home, &v))
+                .unwrap_or(default)
+        };
         Ctx {
-            config_path: path("LIMITSWAP_CONFIG", home.join(".config/limitswap/config.json")),
-            state_dir: path("LIMITSWAP_STATE_DIR", home.join(".cache/limitswap")),
-            t3_settings: path("LIMITSWAP_T3_SETTINGS", home.join(".t3/userdata/settings.json")),
+            config_path: path("WORKSHIFT_CONFIG", home.join(".config/workshift/config.json")),
+            state_dir: path("WORKSHIFT_STATE_DIR", home.join(".cache/workshift")),
+            t3_settings: path("WORKSHIFT_T3_SETTINGS", home.join(".t3/userdata/settings.json")),
             claude_config_dir: env("CLAUDE_CONFIG_DIR"),
             harness: Harness::detect("claude", &env),
             now: epoch_now(),
@@ -52,14 +58,24 @@ impl Ctx {
     }
 }
 
-/// The tool was called claude-baton before 0.3. Move its config and state
-/// folders to the new names once, so an upgrade keeps accounts, readings and
-/// naps. Never overwrite: if the new folder exists, the old one is left alone.
+/// The tool was called claude-baton before 0.3 and limitswap before 0.5.
+/// Move the old config and state folders to the new names once, so an upgrade
+/// keeps accounts, readings and naps. Never overwrite: if the new folder
+/// exists, the old one is left alone. A moved limitswap state folder leaves a
+/// symlink behind, so checkpoint paths in sessions paused before the upgrade
+/// still resolve.
 pub fn migrate_legacy(home: &std::path::Path) {
-    for (old, new) in [(".config/claude-baton", ".config/limitswap"), (".cache/claude-baton", ".cache/limitswap")] {
+    let moves = [
+        (".config/limitswap", ".config/workshift", false),
+        (".cache/limitswap", ".cache/workshift", true),
+        (".config/claude-baton", ".config/workshift", false),
+        (".cache/claude-baton", ".cache/workshift", false),
+    ];
+    for (old, new, link) in moves {
         let (old, new) = (home.join(old), home.join(new));
-        if old.is_dir() && !new.exists() {
-            let _ = std::fs::rename(&old, &new);
+        let is_dir = old.symlink_metadata().is_ok_and(|m| m.is_dir());
+        if is_dir && !new.exists() && std::fs::rename(&old, &new).is_ok() && link {
+            let _ = std::os::unix::fs::symlink(&new, &old);
         }
     }
 }

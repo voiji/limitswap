@@ -199,7 +199,7 @@ fn pick_inner(cfg: &Config, ctx: &Ctx, name: &str, refresh: bool) -> Decision {
     let Some(me) = accounts::by_name(cfg, ctx, name) else {
         return Decision::stay(
             name,
-            format!("account '{name}' is not in the limitswap configuration"),
+            format!("account '{name}' is not in the workshift configuration"),
         );
     };
     let mine = assess(
@@ -347,7 +347,7 @@ fn fmt(a: &Assessment) -> String {
     }
 }
 
-/// Python's `{:g}` for the numbers limitswap prints: 97.0 -> "97", 76.5 -> "76.5".
+/// Python's `{:g}` for the numbers workshift prints: 97.0 -> "97", 76.5 -> "76.5".
 pub fn fmt_g(x: f64) -> String {
     if x.fract() == 0.0 && x.abs() < 1e15 {
         format!("{}", x as i64)

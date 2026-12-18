@@ -2,7 +2,7 @@
 //! one Pi process.
 //!
 //! In pi-harness, Pi reaches Claude through the claude-for-pi shim, which runs
-//! `limitswap pick --record-pid $PPID`. The hooks run through Pi's cc-hooks
+//! `workshift pick --record-pid $PPID`. The hooks run through Pi's cc-hooks
 //! bridge as `sh -c`. Both are children of the Pi process, so both know its ID
 //! as $PPID, and a hook finds the account here with `--pi-pid $PPID`.
 

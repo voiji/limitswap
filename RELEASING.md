@@ -1,4 +1,4 @@
-# Releasing limitswap
+# Releasing workshift
 
 [dist](https://github.com/axodotdev/cargo-dist) builds and publishes releases. The configuration is in `dist-workspace.toml`, and the workflow is in `.github/workflows/release.yml`.
 
@@ -19,8 +19,8 @@ To see the artifacts without publishing, run `dist build --artifacts=all`. The f
 
 ## One-time setup
 
-The `voiji/limitswap` repository already has this setup. If you publish from a fork, do these steps once:
+The `voiji/workshift` repository already has this setup. If you publish from a fork, do these steps once:
 
 1. Create the GitHub repository and push this repository to it.
 2. Create a tap repository named `<owner>/homebrew-tap`.
-3. Add two repository secrets. `HOMEBREW_TAP_TOKEN` is a GitHub token that can push to the tap. `NPM_TOKEN` is an npm automation token that can publish the `limitswap` package.
+3. Add two repository secrets. `HOMEBREW_TAP_TOKEN` is a GitHub token that can push to the tap. `NPM_TOKEN` is an npm automation token that can publish the `workshift` package.

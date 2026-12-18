@@ -20,7 +20,7 @@ static N: AtomicUsize = AtomicUsize::new(0);
 
 fn tmpdir() -> PathBuf {
     let d = std::env::temp_dir().join(format!(
-        "limitswap-test-{}-{}",
+        "workshift-test-{}-{}",
         std::process::id(),
         N.fetch_add(1, Ordering::SeqCst)
     ));
@@ -632,7 +632,7 @@ fn install_is_idempotent_and_uninstall_keeps_other_hooks() {
     let d = tmpdir();
     let other = json!({"matcher": "Bash", "hooks": [{"type": "command", "command": "mine"}]});
     std::fs::write(d.join("settings.json"), json!({"hooks": {"PreToolUse": [other.clone()]}, "x": 1}).to_string()).unwrap();
-    let exe = PathBuf::from("/usr/local/bin/limitswap");
+    let exe = PathBuf::from("/usr/local/bin/workshift");
     install::apply(&d, &exe, false, NOW).unwrap();
     install::apply(&d, &exe, false, NOW).unwrap();
     let s: Value = serde_json::from_str(&std::fs::read_to_string(d.join("settings.json")).unwrap()).unwrap();
@@ -650,10 +650,10 @@ fn install_replaces_claude_baton_entries() {
     let d = tmpdir();
     let old = json!({"hooks": [{"type": "command", "command": "/x/baton hook post # claude-baton"}]});
     std::fs::write(d.join("settings.json"), json!({"hooks": {"PostToolUse": [old]}}).to_string()).unwrap();
-    install::apply(&d, &PathBuf::from("/new/limitswap"), false, NOW).unwrap();
+    install::apply(&d, &PathBuf::from("/new/workshift"), false, NOW).unwrap();
     let text = std::fs::read_to_string(d.join("settings.json")).unwrap();
     assert!(!text.contains("claude-baton"));
-    assert!(text.contains("/new/limitswap hook post # limitswap"));
+    assert!(text.contains("/new/workshift hook post # workshift"));
 }
 
 #[test]
@@ -662,12 +662,48 @@ fn legacy_folders_move_once_and_never_overwrite() {
     std::fs::create_dir_all(home.join(".config/claude-baton")).unwrap();
     std::fs::write(home.join(".config/claude-baton/config.json"), "old").unwrap();
     std::fs::create_dir_all(home.join(".cache/claude-baton")).unwrap();
-    std::fs::create_dir_all(home.join(".cache/limitswap")).unwrap();
+    std::fs::create_dir_all(home.join(".cache/workshift")).unwrap();
     crate::ctx::migrate_legacy(&home);
-    assert_eq!(std::fs::read_to_string(home.join(".config/limitswap/config.json")).unwrap(), "old");
+    assert_eq!(std::fs::read_to_string(home.join(".config/workshift/config.json")).unwrap(), "old");
     assert!(!home.join(".config/claude-baton").exists());
     // The new cache folder already existed, so the old one stays where it was.
     assert!(home.join(".cache/claude-baton").exists());
+}
+
+#[test]
+fn install_replaces_limitswap_entries() {
+    // Hooks from the name before 0.5 must go, not pile up, and uninstall removes them.
+    let d = tmpdir();
+    let old = json!({"hooks": [{"type": "command", "command": "/opt/homebrew/bin/limitswap hook post # limitswap"}]});
+    std::fs::write(d.join("settings.json"), json!({"hooks": {"PostToolUse": [old.clone()]}}).to_string()).unwrap();
+    install::apply(&d, &PathBuf::from("/new/workshift"), false, NOW).unwrap();
+    let text = std::fs::read_to_string(d.join("settings.json")).unwrap();
+    assert!(!text.contains("limitswap"));
+    assert!(text.contains("/new/workshift hook post # workshift"));
+    std::fs::write(d.join("settings.json"), json!({"hooks": {"PostToolUse": [old]}}).to_string()).unwrap();
+    install::apply(&d, &PathBuf::from("/new/workshift"), true, NOW).unwrap();
+    assert!(!std::fs::read_to_string(d.join("settings.json")).unwrap().contains("limitswap"));
+}
+
+#[test]
+fn limitswap_folders_move_and_leave_a_state_symlink() {
+    let home = tmpdir();
+    std::fs::create_dir_all(home.join(".config/limitswap")).unwrap();
+    std::fs::write(home.join(".config/limitswap/config.json"), "ls").unwrap();
+    std::fs::create_dir_all(home.join(".cache/limitswap/checkpoints")).unwrap();
+    std::fs::write(home.join(".cache/limitswap/checkpoints/s.md"), "cp").unwrap();
+    // An even older claude-baton folder loses to the limitswap one.
+    std::fs::create_dir_all(home.join(".config/claude-baton")).unwrap();
+    crate::ctx::migrate_legacy(&home);
+    assert_eq!(std::fs::read_to_string(home.join(".config/workshift/config.json")).unwrap(), "ls");
+    assert!(!home.join(".config/limitswap").exists());
+    assert!(home.join(".config/claude-baton").exists());
+    assert!(std::fs::symlink_metadata(home.join(".cache/limitswap")).unwrap().file_type().is_symlink());
+    // A checkpoint path written before the upgrade still reads.
+    assert_eq!(std::fs::read_to_string(home.join(".cache/limitswap/checkpoints/s.md")).unwrap(), "cp");
+    // Running again changes nothing.
+    crate::ctx::migrate_legacy(&home);
+    assert_eq!(std::fs::read_to_string(home.join(".cache/workshift/checkpoints/s.md")).unwrap(), "cp");
 }
 
 #[test]
@@ -677,9 +713,9 @@ fn install_writes_through_a_symlink() {
     std::fs::write(&shared, "{}").unwrap();
     std::fs::create_dir_all(d.join("a")).unwrap();
     std::os::unix::fs::symlink(&shared, d.join("a/settings.json")).unwrap();
-    install::apply(&d.join("a"), &PathBuf::from("/b/limitswap"), false, NOW).unwrap();
+    install::apply(&d.join("a"), &PathBuf::from("/b/workshift"), false, NOW).unwrap();
     assert!(std::fs::symlink_metadata(d.join("a/settings.json")).unwrap().file_type().is_symlink());
-    assert!(std::fs::read_to_string(&shared).unwrap().contains("limitswap"));
+    assert!(std::fs::read_to_string(&shared).unwrap().contains("workshift"));
 }
 
 #[test]
@@ -694,25 +730,25 @@ fn hook_error_is_logged_not_raised() {
 
 #[test]
 fn hooks_refuse_temporary_binaries() {
-    assert!(install::is_temporary(&PathBuf::from("/Users/a/.npm/_npx/1a2b/node_modules/limitswap/node_modules/.bin_real/limitswap")));
-    assert!(install::is_temporary(&PathBuf::from("/src/limitswap/target/release/limitswap")));
-    assert!(!install::is_temporary(&PathBuf::from("/Users/a/.local/bin/limitswap")));
-    assert!(!install::is_temporary(&PathBuf::from("/opt/homebrew/Cellar/limitswap/0.2.0/bin/limitswap")));
-    assert!(!install::is_temporary(&PathBuf::from("/usr/local/lib/node_modules/limitswap/node_modules/.bin_real/limitswap")));
+    assert!(install::is_temporary(&PathBuf::from("/Users/a/.npm/_npx/1a2b/node_modules/workshift/node_modules/.bin_real/workshift")));
+    assert!(install::is_temporary(&PathBuf::from("/src/workshift/target/release/workshift")));
+    assert!(!install::is_temporary(&PathBuf::from("/Users/a/.local/bin/workshift")));
+    assert!(!install::is_temporary(&PathBuf::from("/opt/homebrew/Cellar/workshift/0.2.0/bin/workshift")));
+    assert!(!install::is_temporary(&PathBuf::from("/usr/local/lib/node_modules/workshift/node_modules/.bin_real/workshift")));
 }
 
 #[test]
 fn hooks_use_the_path_link_not_the_versioned_folder() {
     let d = tmpdir();
-    let cellar = d.join("Cellar/limitswap/0.2.0/bin");
+    let cellar = d.join("Cellar/workshift/0.2.0/bin");
     std::fs::create_dir_all(&cellar).unwrap();
-    std::fs::write(cellar.join("limitswap"), "").unwrap();
+    std::fs::write(cellar.join("workshift"), "").unwrap();
     std::fs::create_dir_all(d.join("bin")).unwrap();
-    std::os::unix::fs::symlink(cellar.join("limitswap"), d.join("bin/limitswap")).unwrap();
+    std::os::unix::fs::symlink(cellar.join("workshift"), d.join("bin/workshift")).unwrap();
     let path = std::env::join_paths([d.join("elsewhere"), d.join("bin")]).unwrap();
-    assert_eq!(install::stable_exe(&cellar.join("limitswap"), Some(path)), d.join("bin/limitswap"));
+    assert_eq!(install::stable_exe(&cellar.join("workshift"), Some(path)), d.join("bin/workshift"));
     // Not on PATH: fall back to the binary's own resolved path.
-    assert_eq!(install::stable_exe(&cellar.join("limitswap"), None), cellar.join("limitswap"));
+    assert_eq!(install::stable_exe(&cellar.join("workshift"), None), cellar.join("workshift"));
 }
 
 #[test]
