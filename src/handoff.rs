@@ -93,11 +93,12 @@ pub fn text(cfg: &Config, ctx: &Ctx, sid: &str, d: &Decision) -> String {
         ));
     } else if ctx.pi {
         // claude-for-pi starts a new conversation on the account limitswap
-        // picks; a claude-acct model fixes the account, so name the target.
+        // picks; a model that names an account fixes it, so name the target.
         lines.push(format!(
             "3. Call spawn with a task that says: read the checkpoint at {} and continue the work \
-             from where it left off. A claude-sdk model starts the child on {target} by itself. \
-             With a claude-acct model, use \"claude-acct/{target}/<model>\".",
+             from where it left off. A model that names no account, such as \
+             \"claude-acct/auto/<model>\", starts the child on {target} by itself. With a model \
+             that names an account, use \"claude-acct/{target}/<model>\".",
             checkpoint.display()
         ));
         lines.push(format!(

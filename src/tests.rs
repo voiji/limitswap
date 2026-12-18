@@ -510,6 +510,8 @@ fn pi_handoff_spawns_a_child_on_the_other_account() {
     assert!(t.contains("HANDOFF"), "{t}");
     assert!(t.contains("spawn"), "{t}");
     assert!(t.contains("claude-acct/personal/"), "{t}");
+    assert!(t.contains("claude-acct/auto/<model>"), "{t}");
+    assert!(!t.contains("claude-sdk"), "{t}");
     assert!(!t.contains("delegate_task"), "{t}");
 }
 
@@ -912,10 +914,10 @@ fn pi_spawn_on_a_cool_acct_model_is_allowed() {
 }
 
 #[test]
-fn pi_spawn_with_a_claude_sdk_model_keeps_the_note() {
+fn pi_spawn_with_a_model_from_another_provider_keeps_the_note() {
     let e = pi_env(95.0, 10.0);
     let o = e.hook("pretool", json!({"session_id": "s1", "tool_name": "spawn",
-        "tool_input": {"model": "claude-sdk/claude-opus-5-5"}})).unwrap();
+        "tool_input": {"model": "claude-bridge/claude-opus-5-5"}})).unwrap();
     assert!(o.get("permissionDecision").is_none());
     assert!(o["additionalContext"].as_str().unwrap().contains("personal"));
 }

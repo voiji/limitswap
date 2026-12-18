@@ -38,7 +38,7 @@ Use your judgment before you turn on failover. When work moves to another accoun
 - T3 Code, where each account is a T3 provider. A new subagent on a full account is blocked. The agent is told to start the same work with `delegate_task` on an account that has room.
 - Plain Claude Code. A session cannot move to another account from inside, so limitswap only warns. The agent writes a checkpoint and tells you to continue in a session on the other account.
 - Anything that starts `claude` as a command. `examples/claude-wrapper.sh` starts each new conversation on the account that `limitswap pick` names.
-- Pi, with Claude through the `claude-sdk` provider. See [Pi](#pi).
+- Pi, with a Claude provider and a hook extension that you add yourself. See [Pi](#pi).
 
 ## How it decides
 
@@ -94,20 +94,24 @@ A running subagent gets a shorter notice: stop and report to the parent. The par
 
 ## Pi
 
-In Pi, the `claude-sdk` provider starts `claude` for each conversation. Point it at a small shim that asks limitswap for the account:
+Stock Pi has no Claude provider that asks limitswap for an account, and it does not run Claude Code hooks. You add both as Pi extensions. limitswap gives them two entry points.
+
+To pick the account, the provider runs this before each request, or before it starts `claude`:
 
 ```sh
 limitswap pick --config-dir <folder> --print-dir --record-pid $PPID
 ```
 
-limitswap prints the folder to use and remembers it for that Pi process. Pi has no Claude Code hooks of its own, so an extension that runs hooks from the Pi process calls these two:
+limitswap prints the folder to use as `CLAUDE_CONFIG_DIR`, and remembers it for that Pi process. To get the spawn checks and the handoff notices, an extension that runs hooks from the Pi process calls these two:
 
 ```text
 PreToolUse	spawn|mcp__t3-code__delegate_task|mcp__t3_code__delegate_task	all	limitswap hook pretool --harness pi --pi-pid $PPID
 PostToolUse	.*	all	limitswap hook post --harness pi --pi-pid $PPID
 ```
 
-Then a pi-actors `spawn` on a full account starts the child on another account, with a note to the agent. A model that names its account, such as `claude-acct/work/claude-opus-5-5`, never moves: the shim adds `--keep`, and limitswap blocks a spawn on a full account with the model to use instead. A T3 `delegate_task` from Pi is handled the same way, with the model read from `target.model` (a `delegate_task` with no model is left alone; one aimed at a claudeAgent `providerInstanceId` keeps the T3 redirect). `claude-acct/auto/<model>` does not name an account, so it gets the move note like any unpinned model. When every account is full, `spawn` and `delegate_task` are blocked and the agent tells you when to run `pi --session <id>` again.
+One working setup is the author's: a `claude-acct` provider that sends each request through [pi-claude-bridge](https://github.com/voiji/pi-claude-bridge) with the chosen `CLAUDE_CONFIG_DIR`, so the account can change between two requests of one conversation, plus a hook-runner extension. Neither ships with limitswap or with Pi. The rest of this section describes that setup.
+
+A pi-actors `spawn` on a full account starts the child on another account, with a note to the agent. A model that names its account, such as `claude-acct/work/claude-opus-5-5`, never moves: the wrapper that calls `limitswap pick` adds `--keep`, and limitswap blocks a spawn on a full account with the model to use instead. A T3 `delegate_task` from Pi is handled the same way, with the model read from `target.model` (a `delegate_task` with no model is left alone; one aimed at a claudeAgent `providerInstanceId` keeps the T3 redirect). `claude-acct/auto/<model>` does not name an account, so it gets the move note like any unpinned model. When every account is full, `spawn` and `delegate_task` are blocked and the agent tells you when to run `pi --session <id>` again.
 
 ## Commands
 
