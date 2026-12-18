@@ -72,6 +72,12 @@ If your harness has its own way to start work on another account, set `handoff_s
 { "handoff_step": "Run `my-orchestrator start --account {target} --task 'read {checkpoint} and continue'`." }
 ```
 
+To set it for one harness only, use `handoff_steps`, keyed by harness: `claude-code`, `t3`, `pi`, or the name you pass to `limitswap hook ... --harness <name>`. An entry there wins over `handoff_step` for that harness. A harness that runs the Claude Code hooks under its own `--harness` name is otherwise treated like plain Claude Code:
+
+```json
+{ "handoff_steps": { "my-orchestrator": "Run `my-orchestrator start --account {target} --task 'read {checkpoint} and continue'`." } }
+```
+
 The notice comes once per session. It comes again only after the account cooled down and became hot again. A subagent does not get it, because its parent hands off the task.
 
 ## When every account is full
@@ -124,7 +130,7 @@ limitswap set work --clear
 limitswap naps [--json] [--clear-due]        # paused sessions
 ```
 
-The configuration is `~/.config/limitswap/config.json`. Besides `accounts` and `failover`, you can set `threshold_pct` (85), `weekly_threshold_pct` (95), `poll_interval_s` (120), `t3_providers` (read from T3 by default) and `handoff_step` (see [When a running session is on a hot account](#when-a-running-session-is-on-a-hot-account)).
+The configuration is `~/.config/limitswap/config.json`. Besides `accounts` and `failover`, you can set `threshold_pct` (85), `weekly_threshold_pct` (95), `poll_interval_s` (120), `t3_providers` (read from T3 by default), `handoff_step` and `handoff_steps` (see [When a running session is on a hot account](#when-a-running-session-is-on-a-hot-account)).
 
 ## Limits
 

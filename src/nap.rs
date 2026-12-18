@@ -14,6 +14,7 @@ use std::path::PathBuf;
 
 use crate::config::write_atomic;
 use crate::ctx::Ctx;
+use crate::harness::Harness;
 use crate::policy::Decision;
 use crate::usage::{parse_time, ts_secs};
 
@@ -33,7 +34,7 @@ pub struct Record {
     pub checkpoint: String,
     pub resume_at: String,
     pub reason: String,
-    pub harness: String,
+    pub harness: Harness,
     pub announced_at: f64,
 }
 
@@ -80,14 +81,7 @@ pub fn enter(ctx: &Ctx, sid: &str, d: &Decision, event: &Value) -> (Notice, Reco
         checkpoint: checkpoint_path(ctx, sid).to_string_lossy().into(),
         resume_at: d.resume_at.clone().unwrap_or_default(),
         reason: d.reason.clone(),
-        harness: if ctx.pi {
-            "pi"
-        } else if ctx.under_t3 {
-            "t3"
-        } else {
-            "claude-code"
-        }
-        .into(),
+        harness: ctx.harness.clone(),
         announced_at: ctx.now,
     };
     let _ = std::fs::create_dir_all(ctx.state_dir.join("checkpoints"));
@@ -97,7 +91,7 @@ pub fn enter(ctx: &Ctx, sid: &str, d: &Decision, event: &Value) -> (Notice, Reco
     (Notice::Long, rec)
 }
 
-fn local(iso: &str, fmt: &str) -> String {
+pub fn local(iso: &str, fmt: &str) -> String {
     parse_time(Some(iso))
         .map(|t| {
             t.to_zoned_datetime(jiff::tz::TimeZone::system())
@@ -116,34 +110,12 @@ pub fn resume_prompt(rec: &Record) -> String {
     )
 }
 
-/// The command that resumes this session by hand.
-pub fn resume_command(rec: &Record) -> String {
-    let cwd = rec.cwd.as_deref().filter(|c| !c.is_empty()).unwrap_or(".");
-    if rec.harness == "pi" {
-        format!("cd {cwd} && pi --session {}", rec.session_id)
-    } else {
-        format!("cd {cwd} && claude --resume {}", rec.session_id)
+impl Record {
+    /// The command that resumes this session by hand.
+    pub fn resume_command(&self) -> String {
+        let cwd = self.cwd.as_deref().filter(|c| !c.is_empty()).unwrap_or(".");
+        self.harness.resume_command(cwd, &self.session_id)
     }
-}
-
-/// How to schedule the wake-up in the tool this session runs in.
-pub fn schedule_step(rec: &Record) -> String {
-    let prompt = serde_json::to_string(&resume_prompt(rec)).unwrap_or_default();
-    if rec.harness == "t3" {
-        return format!(
-            "Schedule the resume with the T3 schedule_task tool (load it with ToolSearch if it is \
-             deferred): schedule = {{\"type\": \"once\", \"runAt\": \"{}\"}}, bindToCurrentThread = \
-             true, title = \"Resume after usage pause\", prompt = {prompt}.",
-            rec.resume_at
-        );
-    }
-    let cron = local(&rec.resume_at, "%-M %-H %-d %-m *");
-    format!(
-        "Schedule the resume with the CronCreate tool (load it with ToolSearch if it is deferred): \
-         cron = \"{cron}\", recurring = false, prompt = {prompt}. That wake-up lives only while this \
-         session runs. If you cannot schedule it, tell the user to send any message after the \
-         resume time."
-    )
 }
 
 pub fn long_text(rec: &Record) -> String {
@@ -160,28 +132,12 @@ pub fn long_text(rec: &Record) -> String {
             rec.checkpoint
         ),
     ];
-    if rec.harness == "pi" {
-        // Pi has no scheduler: the user resumes by hand.
-        lines.push(format!(
-            "3. Pi cannot schedule a resume. Tell the user that you are pausing until {stamp}, \
-             and that they can resume after that time with: {}. Then end your turn.",
-            resume_command(rec)
-        ));
-    } else {
-        lines.push(format!("3. {}", schedule_step(rec)));
-        lines.push(format!(
-            "4. Tell the user that you are pausing until {stamp}, then end your turn."
-        ));
-    }
+    lines.extend(rec.harness.pause_steps(rec, &stamp));
     lines.join("\n")
 }
 
 pub fn short_text(rec: &Record) -> String {
-    let done = if rec.harness == "pi" {
-        "If the checkpoint is written, end your turn now."
-    } else {
-        "If the checkpoint and the scheduled resume are done, end your turn now."
-    };
+    let done = rec.harness.pause_reminder();
     format!(
         "[limitswap] Usage pause until {} (checkpoint: {}). {done}",
         local(&rec.resume_at, "%H:%M %Z"),

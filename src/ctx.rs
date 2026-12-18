@@ -8,6 +8,8 @@
 use std::path::PathBuf;
 use std::time::{SystemTime, UNIX_EPOCH};
 
+use crate::harness::Harness;
+
 #[derive(Clone, Debug)]
 pub struct Ctx {
     pub home: PathBuf,
@@ -16,12 +18,8 @@ pub struct Ctx {
     pub t3_settings: PathBuf,
     /// CLAUDE_CONFIG_DIR of the running Claude Code process, if set.
     pub claude_config_dir: Option<String>,
-    /// Running inside T3 Code, where delegate_task can reach other accounts.
-    pub under_t3: bool,
-    /// A hook run with --harness pi: Pi wording, account from the Pi record.
-    pub pi: bool,
-    /// T3_MCP_URL or T3CODE_THREAD_ID is set. With `pi`, the session runs under T3.
-    pub t3_env: bool,
+    /// The agent tool that runs this hook: see harness.rs.
+    pub harness: Harness,
     /// Seconds since the Unix epoch, read once per run.
     pub now: f64,
     /// False in tests: never read tokens or call the endpoint.
@@ -46,10 +44,7 @@ impl Ctx {
             state_dir: path("LIMITSWAP_STATE_DIR", home.join(".cache/limitswap")),
             t3_settings: path("LIMITSWAP_T3_SETTINGS", home.join(".t3/userdata/settings.json")),
             claude_config_dir: env("CLAUDE_CONFIG_DIR"),
-            under_t3: env("CLAUDE_CODE_ENTRYPOINT").as_deref() == Some("t3-code")
-                || env("T3CODE_THREAD_ID").is_some(),
-            pi: false,
-            t3_env: env("T3_MCP_URL").is_some() || env("T3CODE_THREAD_ID").is_some(),
+            harness: Harness::detect("claude", &env),
             now: epoch_now(),
             network: true,
             home,

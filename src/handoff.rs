@@ -56,62 +56,6 @@ pub fn text(cfg: &Config, ctx: &Ctx, sid: &str, d: &Decision) -> String {
             checkpoint.display()
         ),
     ];
-    let provider = d.t3_provider.as_deref().filter(|_| ctx.under_t3);
-    if let Some(step) = &cfg.handoff_step {
-        // The user's own handoff action, for a harness limitswap does not know.
-        let step = step
-            .replace("{account}", &d.account)
-            .replace("{target}", target)
-            .replace("{provider}", d.t3_provider.as_deref().unwrap_or(""))
-            .replace("{checkpoint}", &checkpoint.display().to_string())
-            .replace("{session}", sid);
-        lines.push(format!("3. {step}"));
-        lines.push(format!("4. Tell the user that the work continues on {target}, then end your turn."));
-    } else if let Some(p) = provider {
-        lines.push(format!(
-            "3. Call the T3 delegate_task tool (load it with ToolSearch if it is deferred) with \
-             target.providerInstanceId = \"{p}\" and a task that says: read the checkpoint at \
-             {} and continue the work from where it left off.",
-            checkpoint.display()
-        ));
-        lines.push(format!(
-            "4. Tell the user that the work continues on {target} in the delegated task, then \
-             end your turn."
-        ));
-    } else if ctx.pi && ctx.t3_env {
-        // spawn-guard refuses a top-level spawn under T3: delegate instead.
-        lines.push(format!(
-            "3. Call mcp__t3-code__delegate_task with a task that says: read the checkpoint at {} \
-             and continue the work from where it left off, and target: {{ model: \
-             \"claude-acct/{target}/<model>\", options: {{ thinking: \"<level>\" }} }}.",
-            checkpoint.display()
-        ));
-        lines.push(format!(
-            "4. Tell the user that the work continues on {target} in the delegated task. Do no \
-             more work on {} in this session.",
-            d.account
-        ));
-    } else if ctx.pi {
-        // claude-for-pi starts a new conversation on the account limitswap
-        // picks; a model that names an account fixes it, so name the target.
-        lines.push(format!(
-            "3. Call spawn with a task that says: read the checkpoint at {} and continue the work \
-             from where it left off. A model that names no account, such as \
-             \"claude-acct/auto/<model>\", starts the child on {target} by itself. With a model \
-             that names an account, use \"claude-acct/{target}/<model>\".",
-            checkpoint.display()
-        ));
-        lines.push(format!(
-            "4. Tell the user that the work continues on {target} in the child. Do no more work \
-             on {} in this session.",
-            d.account
-        ));
-    } else {
-        lines.push(format!(
-            "3. Tell the user that {} is almost full, and that the work can continue in a new \
-             {target} session that reads the checkpoint. Then end your turn.",
-            d.account
-        ));
-    }
+    lines.extend(ctx.harness.handoff_steps(cfg, d, target, &checkpoint.display().to_string(), sid));
     lines.join("\n")
 }
