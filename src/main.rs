@@ -4,6 +4,7 @@ mod accounts;
 mod config;
 mod ctx;
 mod handoff;
+mod harness;
 mod hook;
 mod install;
 mod nap;
@@ -98,8 +99,9 @@ enum Cmd {
     Hook {
         #[arg(value_parser = ["pretool", "post", "prompt"])]
         kind: String,
-        /// The agent tool that runs the hook
-        #[arg(long, value_parser = ["claude", "pi"], default_value = "claude")]
+        /// The agent tool that runs the hook: claude, pi, or the name of another
+        /// tool that runs Claude Code hooks (see handoff_steps in the configuration)
+        #[arg(long, default_value = "claude")]
         harness: String,
         /// Pi process ID, to find the account that claude-for-pi chose
         #[arg(long)]
@@ -119,13 +121,7 @@ fn main() -> ExitCode {
     let mut ctx = Ctx::from_env();
     // The hook must never fail loudly, so it does its own error handling.
     if let Cmd::Hook { kind, harness, pi_pid } = &cli.cmd {
-        if harness == "pi" {
-            // Pi's own process has no CLAUDE_CONFIG_DIR: the account comes
-            // from the record that claude-for-pi wrote for this Pi process.
-            ctx.pi = true;
-            ctx.under_t3 = false;
-            ctx.claude_config_dir = pi_pid.and_then(|p| pirec::lookup(&ctx, p));
-        }
+        harness::Harness::enter_hook(&mut ctx, harness, *pi_pid);
         return ExitCode::from(hook::main(kind, &ctx) as u8);
     }
     match run(cli.cmd, &ctx) {
@@ -287,7 +283,7 @@ fn run(cmd: Cmd, ctx: &Ctx) -> Result<u8, Box<dyn std::error::Error>> {
                 let cwd = r.cwd.as_deref().unwrap_or("");
                 println!("{}  {:<10} resume {}{due}  checkpoint {written}  {cwd}",
                          r.session_id, r.account, policy::fmt_local(Some(&r.resume_at)));
-                println!("    resume by hand: {}", nap::resume_command(&r));
+                println!("    resume by hand: {}", r.resume_command());
             }
         }
         Cmd::InstallHooks { config_dirs, uninstall } => {

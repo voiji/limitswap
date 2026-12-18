@@ -25,6 +25,7 @@ use crate::accounts;
 use crate::config::Config;
 use crate::ctx::Ctx;
 use crate::handoff;
+use crate::harness::SpawnRedirect;
 use crate::nap::{self, Notice};
 use crate::policy::{self, Action, Decision};
 
@@ -76,45 +77,33 @@ fn nap_or_clear(ctx: &Ctx, event: &Value, d: &Decision, hook_event: &str) -> Opt
 
 pub fn pretool(event: &Value, cfg: &Config, ctx: &Ctx) -> Option<Value> {
     let tool = event.get("tool_name").and_then(Value::as_str).unwrap_or("");
-    // pi-actors `spawn` starts a child pi, whose first model call is a new
-    // conversation. claude-for-pi moves new conversations by itself, so a
-    // switch only informs; a nap blocks, as for Agent and Task.
-    // A pi delegate_task (T3) starts a child pi the same way, with the model in
-    // `target.model`. One aimed at a claudeAgent provider is a deliberate
-    // native-Claude delegation: it keeps the T3 redirect below.
     let delegate = tool.ends_with("__delegate_task");
     let to_claude = delegate && event
         .pointer("/tool_input/target/providerInstanceId")
         .and_then(Value::as_str)
         .is_some_and(|i| accounts::t3_providers(cfg, ctx).values().any(|p| p == i));
-    if ctx.pi && (tool == "spawn" || (delegate && !to_claude)) {
+    // A child that the harness starts itself (Pi spawn): claude-for-pi moves
+    // new conversations by itself, so a switch only informs; a nap blocks, as
+    // for Agent and Task.
+    if let Some(child) = ctx.harness.child_spawn(tool, event, to_claude) {
         // claude-acct/<account>/<model> fixes the child's account: the shim
         // never moves it, so judge that account and name the model to use.
         // claude-acct/auto/<model> does not fix it: the child moves like any other.
-        let model_at = if delegate { "/tool_input/target/model" } else { "/tool_input/model" };
-        let model = event.pointer(model_at).and_then(Value::as_str).unwrap_or("");
-        if let Some(rest) = model.strip_prefix("claude-acct/") {
+        if let Some(rest) = child.model.strip_prefix("claude-acct/") {
             let (acct, m) = rest.split_once('/')?;
             if acct != "auto" {
                 accounts::by_name(cfg, ctx, acct)?;
                 let d = policy::pick(cfg, ctx, acct, true);
                 return match (d.action, d.target.as_deref()) {
-                    (Action::Switch, Some(t)) => {
-                        let retry = if delegate {
-                            format!("Retry delegate_task with the same task and target.model \"claude-acct/{t}/{m}\".")
-                        } else {
-                            format!("Call spawn again with the same task and model \"claude-acct/{t}/{m}\".")
-                        };
-                        out("PreToolUse", json!({
-                            "permissionDecision": "deny",
-                            "permissionDecisionReason": format!("[limitswap] {}. {retry}", d.reason),
-                        }))
-                    }
+                    (Action::Switch, Some(t)) => out("PreToolUse", json!({
+                        "permissionDecision": "deny",
+                        "permissionDecisionReason": ctx.harness.child_retry(&child, &d.reason, t, m),
+                    })),
                     (Action::Nap, _) => nap_deny(ctx, event, &d),
                     _ => None,
                 };
             }
-        } else if delegate && model.is_empty() {
+        } else if child.delegate && child.model.is_empty() {
             // No model: the child runs on its instance's own account, which never moves.
             return None;
         }
@@ -123,10 +112,7 @@ pub fn pretool(event: &Value, cfg: &Config, ctx: &Ctx) -> Option<Value> {
         return match d.action {
             Action::Switch => {
                 let target = d.target.as_deref().unwrap_or("another account");
-                out("PreToolUse", json!({ "additionalContext": format!(
-                    "[limitswap] {}. This child will run on {target}: claude-for-pi starts each new \
-                     conversation on the account that limitswap picks. This session stays on {}.",
-                    d.reason, me.name) }))
+                out("PreToolUse", json!({ "additionalContext": ctx.harness.child_moves(&d.reason, target, &me.name) }))
             }
             Action::Nap => nap_deny(ctx, event, &d),
             _ => None,
@@ -135,22 +121,14 @@ pub fn pretool(event: &Value, cfg: &Config, ctx: &Ctx) -> Option<Value> {
     if tool == "Agent" || tool == "Task" {
         let me = accounts::current(cfg, ctx)?;
         let d = policy::pick(cfg, ctx, &me.name, true);
-        return match (d.action, &d.t3_provider) {
-            (Action::Switch, Some(provider)) if ctx.under_t3 => out("PreToolUse", json!({
-                "permissionDecision": "deny",
-                "permissionDecisionReason": format!(
-                    "[limitswap] {}. Do not start subagents on this account now. Start this work \
-                     on the other account instead: call the T3 delegate_task tool with the same task \
-                     text and target.providerInstanceId = \"{provider}\" (mode \"wait\" if you need \
-                     the result in this turn). If delegate_task is not available, tell the user.",
-                    d.reason),
-            })),
-            (Action::Switch, _) => {
-                let target = d.target.as_deref().unwrap_or("another account");
-                out("PreToolUse", json!({ "additionalContext": format!(
-                    "[limitswap] {}. This session cannot move to {target} by itself; tell the user \
-                     that new work should start in a {target} session.", d.reason) }))
-            }
+        return match d.action {
+            Action::Switch => match ctx.harness.spawn_redirect(&d) {
+                SpawnRedirect::Deny(reason) => out("PreToolUse", json!({
+                    "permissionDecision": "deny",
+                    "permissionDecisionReason": reason,
+                })),
+                SpawnRedirect::Note(text) => out("PreToolUse", json!({ "additionalContext": text })),
+            },
             _ => nap_deny(ctx, event, &d),
         };
     }
@@ -224,20 +202,16 @@ pub fn prompt(event: &Value, cfg: &Config, ctx: &Ctx) -> Option<Value> {
     if let Some(o) = nap_or_clear(ctx, event, &d, "UserPromptSubmit") {
         return Some(o);
     }
-    match (&d.action, &d.t3_provider, &d.target) {
-        (Action::Switch, Some(p), Some(t)) if ctx.under_t3 => out("UserPromptSubmit", json!({
-            "additionalContext": format!(
-                "[limitswap] {}. Start new subagent work on {t} with the T3 delegate_task tool, \
-                 target.providerInstanceId = \"{p}\". Native subagents on this account are blocked \
-                 until it cools down.", d.reason),
-        })),
-        _ => None,
+    if d.action != Action::Switch {
+        return None;
     }
+    let text = ctx.harness.prompt_hint(&d)?;
+    out("UserPromptSubmit", json!({ "additionalContext": text }))
 }
 
 pub fn handle(kind: &str, event: &Value, cfg: &Config, ctx: &Ctx) -> Option<Value> {
     // Pi with no process record: the account is unknown, so stay silent.
-    if ctx.pi && ctx.claude_config_dir.is_none() {
+    if !ctx.harness.account_known(ctx) {
         return None;
     }
     match kind {

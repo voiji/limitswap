@@ -8,6 +8,7 @@ use std::sync::atomic::{AtomicUsize, Ordering};
 use crate::accounts::{self, Account};
 use crate::config::{AccountCfg, Config};
 use crate::ctx::Ctx;
+use crate::harness::Harness;
 use crate::hook;
 use crate::install;
 use crate::nap;
@@ -43,9 +44,7 @@ impl Env {
             state_dir: tmp.join("state"),
             t3_settings: tmp.join("t3.json"),
             claude_config_dir: None,
-            under_t3: false,
-            pi: false,
-            t3_env: false,
+            harness: Harness::ClaudeCode,
             now: NOW,
             network: false,
         };
@@ -340,7 +339,7 @@ fn text(o: &Option<Value>, k: &str) -> String {
 #[test]
 fn agent_denied_under_t3_when_hot() {
     let (mut e, w, p) = hook_env();
-    e.ctx.under_t3 = true;
+    e.ctx.harness = Harness::T3;
     e.reading(&w, 95.0, None, 0.0);
     e.reading(&p, 20.0, None, 0.0);
     let o = e.hook("pretool", json!({"tool_name": "Agent", "tool_input": {}}));
@@ -361,7 +360,7 @@ fn agent_only_warned_outside_t3() {
 #[test]
 fn agent_allowed_when_cool() {
     let (mut e, w, _) = hook_env();
-    e.ctx.under_t3 = true;
+    e.ctx.harness = Harness::T3;
     e.reading(&w, 20.0, None, 0.0);
     assert!(e.hook("pretool", json!({"tool_name": "Agent", "tool_input": {}})).is_none());
 }
@@ -421,7 +420,7 @@ fn nap_protocol_once_then_short_reminders() {
 #[test]
 fn nap_under_t3_uses_schedule_task_at_the_reset_time() {
     let (mut e, w, _) = hook_env();
-    e.ctx.under_t3 = true;
+    e.ctx.harness = Harness::T3;
     e.cfg.failover.clear();
     e.reading(&w, 97.0, Some("2999-01-01T10:00:00Z"), 0.0);
     let t = text(&e.hook("post", json!({"session_id": "s2"})), "additionalContext");
@@ -432,7 +431,7 @@ fn nap_under_t3_uses_schedule_task_at_the_reset_time() {
 #[test]
 fn no_nap_when_delegation_is_possible() {
     let (mut e, w, p) = hook_env();
-    e.ctx.under_t3 = true;
+    e.ctx.harness = Harness::T3;
     e.reading(&w, 97.0, None, 0.0);
     e.reading(&p, 10.0, None, 0.0);
     let t = text(&e.hook("prompt", json!({"session_id": "s3"})), "additionalContext");
@@ -447,7 +446,7 @@ fn no_nap_when_delegation_is_possible() {
 #[test]
 fn handoff_notice_once_under_t3() {
     let (mut e, w, p) = hook_env();
-    e.ctx.under_t3 = true;
+    e.ctx.harness = Harness::T3;
     e.reading(&w, 94.0, None, 0.0);
     e.reading(&p, 10.0, None, 0.0);
     let t = text(&e.hook("post", json!({"session_id": "h1"})), "additionalContext");
@@ -518,7 +517,7 @@ fn pi_handoff_spawns_a_child_on_the_other_account() {
 #[test]
 fn pi_under_t3_handoff_delegates_with_a_target_model() {
     let mut e = pi_env(95.0, 10.0);
-    e.ctx.t3_env = true;
+    e.ctx.harness = Harness::Pi { t3: true };
     let t = text(&e.hook("post", json!({"session_id": "h9", "tool_name": "bash"})), "additionalContext");
     assert!(t.contains("mcp__t3-code__delegate_task"), "{t}");
     assert!(t.contains("claude-acct/personal/<model>"), "{t}");
@@ -530,7 +529,7 @@ fn pi_under_t3_handoff_delegates_with_a_target_model() {
 #[test]
 fn handoff_step_from_the_configuration_wins() {
     let (mut e, w, p) = hook_env();
-    e.ctx.under_t3 = true;
+    e.ctx.harness = Harness::T3;
     e.cfg.handoff_step = Some("Run `orch start --account {target} --provider {provider} --task 'read {checkpoint}'` (from {account}, session {session}).".into());
     e.reading(&w, 94.0, None, 0.0);
     e.reading(&p, 10.0, None, 0.0);
@@ -745,7 +744,7 @@ fn subagent_gets_nothing_when_there_is_room() {
 #[test]
 fn new_subagents_and_delegated_tasks_are_denied_during_a_nap() {
     let (mut e, w, _) = hook_env();
-    e.ctx.under_t3 = true;
+    e.ctx.harness = Harness::T3;
     e.cfg.failover.clear();
     e.reading(&w, 97.0, Some("2999-01-01T10:00:00Z"), 0.0);
     let agent = e.hook("pretool", json!({"session_id": "s8", "tool_name": "Agent", "tool_input": {}}));
@@ -808,7 +807,7 @@ fn pi_hook_without_record_is_silent() {
     let a = accounts::by_name(&e.cfg, &e.ctx, "default").unwrap();
     e.reading(&a, 99.0, Some("2027-01-15T10:00:00Z"), 0.0);
     assert!(e.hook("post", json!({"session_id": "s1", "tool_name": "bash", "cwd": "/p"})).is_some());
-    e.ctx.pi = true;
+    e.ctx.harness = Harness::Pi { t3: false };
     assert!(e.hook("post", json!({"session_id": "s2", "tool_name": "bash", "cwd": "/p"})).is_none());
 }
 
@@ -817,7 +816,7 @@ fn pi_hook_uses_the_recorded_account() {
     let mut e = Env::new();
     let w = e.account("work", None, None);
     e.reading(&w, 99.0, Some("2027-01-15T10:00:00Z"), 0.0);
-    e.ctx.pi = true;
+    e.ctx.harness = Harness::Pi { t3: false };
     e.ctx.claude_config_dir = Some(w.config_dir.to_string_lossy().into());
     let o = e.hook("post", json!({"session_id": "s1", "tool_name": "bash", "cwd": "/p"})).unwrap();
     assert!(o["additionalContext"].as_str().unwrap().contains("PAUSE"));
@@ -831,7 +830,7 @@ fn pi_env(work_pct: f64, personal_pct: f64) -> Env {
     e.failover(&[("work", &["personal"])]);
     e.reading(&w, work_pct, Some("2027-01-15T10:00:00Z"), 0.0);
     e.reading(&p, personal_pct, Some("2027-01-15T11:00:00Z"), 0.0);
-    e.ctx.pi = true;
+    e.ctx.harness = Harness::Pi { t3: false };
     e.ctx.claude_config_dir = Some(w.config_dir.to_string_lossy().into());
     e
 }
@@ -860,7 +859,7 @@ fn pi_spawn_nap_is_denied() {
 #[test]
 fn spawn_outside_pi_is_ignored() {
     let mut e = pi_env(95.0, 95.0);
-    e.ctx.pi = false;
+    e.ctx.harness = Harness::ClaudeCode;
     assert!(e.hook("pretool", json!({"session_id": "s1", "tool_name": "spawn"})).is_none());
 }
 
@@ -872,7 +871,7 @@ fn pi_nap_notice_has_no_scheduling_step() {
     assert!(t.contains("pi --session s1"), "{t}");
     assert!(!t.contains("CronCreate") && !t.contains("schedule_task"), "{t}");
     let rec = nap::load(&e.ctx, "s1").unwrap();
-    assert_eq!(rec.harness, "pi");
+    assert_eq!(rec.harness, Harness::Pi { t3: false });
     assert!(nap::short_text(&rec).contains("If the checkpoint is written"));
 }
 
@@ -883,9 +882,9 @@ fn resume_command_per_harness() {
         "checkpoint": "/c.md", "resume_at": "2027-01-15T10:00:00Z", "reason": "",
         "harness": "pi", "announced_at": 0.0,
     })).unwrap();
-    assert_eq!(nap::resume_command(&rec), "cd /p && pi --session s1");
-    rec.harness = "claude-code".into();
-    assert_eq!(nap::resume_command(&rec), "cd /p && claude --resume s1");
+    assert_eq!(rec.resume_command(), "cd /p && pi --session s1");
+    rec.harness = Harness::ClaudeCode;
+    assert_eq!(rec.resume_command(), "cd /p && claude --resume s1");
 }
 
 // ---- Account in the model name (pick --keep, spawn redirect) ----------
@@ -1010,9 +1009,66 @@ fn pi_delegate_to_a_pi_provider_without_model_is_silent() {
 #[test]
 fn delegate_outside_pi_with_a_model_is_unchanged() {
     let mut e = pi_env(95.0, 10.0);
-    e.ctx.pi = false;
+    e.ctx.harness = Harness::ClaudeCode;
     e.cfg.t3_providers.insert("work".into(), "claudeAgent".into());
     e.cfg.t3_providers.insert("personal".into(), "claudeAgent_personal".into());
     let o = e.hook("pretool", delegate(Some("claude-acct/auto/x"), None)).unwrap();
     assert!(o["permissionDecisionReason"].as_str().unwrap().contains("providerInstanceId"));
+}
+
+// ---- Harness ----------------------------------------------------------
+
+#[test]
+fn harness_is_detected_from_the_flag_and_the_environment() {
+    let env = |vars: &'static [(&'static str, &'static str)]| {
+        move |k: &str| vars.iter().find(|(n, _)| *n == k).map(|(_, v)| v.to_string())
+    };
+    assert_eq!(Harness::detect("claude", &env(&[])), Harness::ClaudeCode);
+    assert_eq!(Harness::detect("claude", &env(&[("CLAUDE_CODE_ENTRYPOINT", "t3-code")])), Harness::T3);
+    assert_eq!(Harness::detect("claude", &env(&[("T3CODE_THREAD_ID", "t")])), Harness::T3);
+    // T3_MCP_URL alone marks a Pi session under T3, not Claude Code under T3.
+    assert_eq!(Harness::detect("claude", &env(&[("T3_MCP_URL", "u")])), Harness::ClaudeCode);
+    assert_eq!(Harness::detect("pi", &env(&[])), Harness::Pi { t3: false });
+    assert_eq!(Harness::detect("pi", &env(&[("T3_MCP_URL", "u")])), Harness::Pi { t3: true });
+    assert_eq!(Harness::detect("orch", &env(&[])), Harness::Other("orch".into()));
+}
+
+#[test]
+fn nap_record_keeps_the_harness_names_on_disk() {
+    for (h, name) in [
+        (Harness::ClaudeCode, "claude-code"),
+        (Harness::T3, "t3"),
+        (Harness::Pi { t3: true }, "pi"),
+        (Harness::Other("orch".into()), "orch"),
+    ] {
+        assert_eq!(serde_json::to_value(&h).unwrap(), json!(name));
+    }
+    let h: Harness = serde_json::from_value(json!("pi")).unwrap();
+    assert_eq!(h, Harness::Pi { t3: false });
+}
+
+#[test]
+fn handoff_steps_entry_wins_for_its_harness_only() {
+    let (mut e, w, p) = hook_env();
+    e.cfg.handoff_step = Some("Generic {target}.".into());
+    e.cfg.handoff_steps.insert("orch".into(), "Run orch --account {target}.".into());
+    e.reading(&w, 94.0, None, 0.0);
+    e.reading(&p, 10.0, None, 0.0);
+    e.ctx.harness = Harness::Other("orch".into());
+    let t = text(&e.hook("post", json!({"session_id": "hs1"})), "additionalContext");
+    assert!(t.contains("3. Run orch --account personal."), "{t}");
+    e.ctx.harness = Harness::ClaudeCode;
+    let t = text(&e.hook("post", json!({"session_id": "hs2"})), "additionalContext");
+    assert!(t.contains("3. Generic personal."), "{t}");
+}
+
+#[test]
+fn other_harness_without_a_template_reads_like_claude_code() {
+    let (mut e, w, p) = hook_env();
+    e.reading(&w, 94.0, None, 0.0);
+    e.reading(&p, 10.0, None, 0.0);
+    let plain = text(&e.hook("post", json!({"session_id": "o1"})), "additionalContext");
+    e.ctx.harness = Harness::Other("orch".into());
+    let other = text(&e.hook("post", json!({"session_id": "o1x"})), "additionalContext");
+    assert_eq!(plain.replace("o1.md", "o1x.md"), other);
 }

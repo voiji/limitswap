@@ -37,6 +37,10 @@ pub struct Config {
     /// {checkpoint} and {session}. Unset: T3, Pi or "tell the user".
     #[serde(skip_serializing_if = "Option::is_none")]
     pub handoff_step: Option<String>,
+    /// harness name (claude-code, t3, pi, or a --harness name) -> its own
+    /// handoff step. Wins over `handoff_step` for that harness.
+    #[serde(skip_serializing_if = "IndexMap::is_empty")]
+    pub handoff_steps: IndexMap<String, String>,
     #[serde(flatten)]
     pub extra: serde_json::Map<String, serde_json::Value>,
 }
@@ -53,6 +57,7 @@ impl Default for Config {
             failover: IndexMap::new(),
             t3_providers: IndexMap::new(),
             handoff_step: None,
+            handoff_steps: IndexMap::new(),
             extra: serde_json::Map::new(),
         }
     }
