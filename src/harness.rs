@@ -1,4 +1,4 @@
-//! The agent tool that runs limitswap's hooks, and everything that differs
+//! The agent tool that runs workshift's hooks, and everything that differs
 //! between them.
 //!
 //! The hook handlers decide what to do (hand off, pause, redirect a spawn);
@@ -160,7 +160,7 @@ impl Harness {
                     d.account
                 ),
             ],
-            // claude-for-pi starts a new conversation on the account limitswap
+            // claude-for-pi starts a new conversation on the account workshift
             // picks; a model that names an account fixes it, so name the target.
             (Harness::Pi { t3: false }, _) => vec![
                 format!(
@@ -243,7 +243,7 @@ impl Harness {
 
     // ---- New work on a hot account ------------------------------------
 
-    /// A Pi child spawn that limitswap judges, or None. pi-actors `spawn`
+    /// A Pi child spawn that workshift judges, or None. pi-actors `spawn`
     /// starts a child pi, whose first model call is a new conversation. A pi
     /// delegate_task (T3) starts a child pi the same way, with the model in
     /// `target.model`. One aimed at a claudeAgent provider (`to_claude`) is a
@@ -268,14 +268,14 @@ impl Harness {
         } else {
             format!("Call spawn again with the same task and model \"claude-acct/{target}/{m}\".")
         };
-        format!("[limitswap] {reason}. {retry}")
+        format!("[workshift] {reason}. {retry}")
     }
 
     /// The child names no account, so it moves to `target` by itself.
     pub fn child_moves(&self, reason: &str, target: &str, me: &str) -> String {
         format!(
-            "[limitswap] {reason}. This child will run on {target}: claude-for-pi starts each new \
-             conversation on the account that limitswap picks. This session stays on {me}."
+            "[workshift] {reason}. This child will run on {target}: claude-for-pi starts each new \
+             conversation on the account that workshift picks. This session stays on {me}."
         )
     }
 
@@ -283,7 +283,7 @@ impl Harness {
     pub fn spawn_redirect(&self, d: &Decision) -> SpawnRedirect {
         if let (Harness::T3, Some(provider)) = (self, &d.t3_provider) {
             return SpawnRedirect::Deny(format!(
-                "[limitswap] {}. Do not start subagents on this account now. Start this work \
+                "[workshift] {}. Do not start subagents on this account now. Start this work \
                  on the other account instead: call the T3 delegate_task tool with the same task \
                  text and target.providerInstanceId = \"{provider}\" (mode \"wait\" if you need \
                  the result in this turn). If delegate_task is not available, tell the user.",
@@ -292,7 +292,7 @@ impl Harness {
         }
         let target = d.target.as_deref().unwrap_or("another account");
         SpawnRedirect::Note(format!(
-            "[limitswap] {}. This session cannot move to {target} by itself; tell the user \
+            "[workshift] {}. This session cannot move to {target} by itself; tell the user \
              that new work should start in a {target} session.",
             d.reason
         ))
@@ -302,7 +302,7 @@ impl Harness {
     pub fn prompt_hint(&self, d: &Decision) -> Option<String> {
         match (self, &d.t3_provider, &d.target) {
             (Harness::T3, Some(p), Some(t)) => Some(format!(
-                "[limitswap] {}. Start new subagent work on {t} with the T3 delegate_task tool, \
+                "[workshift] {}. Start new subagent work on {t} with the T3 delegate_task tool, \
                  target.providerInstanceId = \"{p}\". Native subagents on this account are blocked \
                  until it cools down.",
                 d.reason

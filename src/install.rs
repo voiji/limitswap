@@ -1,7 +1,7 @@
-//! Add or remove the limitswap hooks in a Claude Code settings.json.
+//! Add or remove the workshift hooks in a Claude Code settings.json.
 //!
-//! Each limitswap hook entry carries a marker comment, so uninstall removes only
-//! limitswap's entries and a second install replaces them instead of adding
+//! Each workshift hook entry carries a marker comment, so uninstall removes only
+//! workshift's entries and a second install replaces them instead of adding
 //! copies. Entries written by the Python version carry the same marker, so
 //! installing the Rust binary replaces them.
 
@@ -13,10 +13,11 @@ use crate::config::write_atomic;
 use crate::ctx::{Ctx, epoch_now, expand};
 use crate::policy::local_time;
 
-pub const MARKER: &str = "limitswap";
-/// Marker of hooks that claude-baton (the name before 0.3) installed.
-/// Install and uninstall remove these too, so an upgrade leaves no stale hooks.
-const LEGACY_MARKER: &str = "# claude-baton";
+pub const MARKER: &str = "workshift";
+/// Markers of hooks that claude-baton (the name before 0.3) and limitswap (the
+/// name before 0.5) installed. Install and uninstall remove these too, so an
+/// upgrade leaves no stale hooks.
+const LEGACY_MARKERS: [&str; 2] = ["# claude-baton", "# limitswap"];
 
 const EVENTS: [(&str, Option<&str>, &str); 4] = [
     (
@@ -53,7 +54,7 @@ pub fn strip(settings: &mut Value) {
                 list.retain(|h| {
                     !h.get("command")
                         .and_then(Value::as_str)
-                        .is_some_and(|c| c.contains(MARKER) || c.contains(LEGACY_MARKER))
+                        .is_some_and(|c| c.contains(MARKER) || LEGACY_MARKERS.iter().any(|m| c.contains(m)))
                 });
             }
         }
@@ -79,7 +80,7 @@ pub fn apply(config_dir: &Path, exe: &Path, uninstall: bool, now: f64) -> std::i
         Ok(text) => {
             let stamp = local_time(now, "%Y%m%d%H%M%S");
             std::fs::write(
-                path.with_file_name(format!("settings.json.limitswap-backup-{stamp}")),
+                path.with_file_name(format!("settings.json.workshift-backup-{stamp}")),
                 &text,
             )?;
             serde_json::from_str(&text).map_err(std::io::Error::other)?
@@ -117,8 +118,8 @@ pub fn run(ctx: &Ctx, dirs: &[PathBuf], uninstall: bool) -> std::io::Result<()> 
     if !uninstall && is_temporary(&std::fs::canonicalize(&exe).unwrap_or(exe.clone())) {
         return Err(std::io::Error::other(format!(
             "{} is a temporary copy (npx or a build folder). Hooks must point to a binary that stays. \
-             Install limitswap first (for example `npm install -g limitswap` or \
-             `brew install voiji/tap/limitswap`), then run `limitswap install-hooks` again.",
+             Install workshift first (for example `npm install -g workshift` or \
+             `brew install voiji/tap/workshift`), then run `workshift install-hooks` again.",
             exe.display()
         )));
     }
@@ -151,14 +152,14 @@ pub fn is_temporary(exe: &Path) -> bool {
     p.contains("/_npx/") || p.contains("/target/debug/") || p.contains("/target/release/")
 }
 
-/// The path the hooks should call. A `limitswap` on PATH that is the same file as
+/// The path the hooks should call. A `workshift` on PATH that is the same file as
 /// the running binary wins over the binary's resolved path: Homebrew links
-/// /opt/homebrew/bin/limitswap to a versioned Cellar folder that an upgrade
+/// /opt/homebrew/bin/workshift to a versioned Cellar folder that an upgrade
 /// deletes, so the resolved path would break every hook after `brew upgrade`.
 pub fn stable_exe(current: &Path, path_var: Option<std::ffi::OsString>) -> PathBuf {
     let real = std::fs::canonicalize(current).unwrap_or(current.to_path_buf());
     for dir in path_var.iter().flat_map(std::env::split_paths) {
-        let candidate = dir.join("limitswap");
+        let candidate = dir.join("workshift");
         if std::fs::canonicalize(&candidate).is_ok_and(|c| c == real) {
             return candidate;
         }

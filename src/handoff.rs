@@ -44,7 +44,7 @@ pub fn text(cfg: &Config, ctx: &Ctx, sid: &str, d: &Decision) -> String {
     let checkpoint = checkpoint_path(ctx, sid);
     let mut lines = vec![
         format!(
-            "[limitswap] HANDOFF: {}. This session cannot change accounts, and its turn fails \
+            "[workshift] HANDOFF: {}. This session cannot change accounts, and its turn fails \
              without warning when {} reaches its limit. If the task is almost done, finish it \
              here. Otherwise, move the rest of the task to {target}:",
             d.reason, d.account

@@ -103,8 +103,8 @@ pub fn local(iso: &str, fmt: &str) -> String {
 
 pub fn resume_prompt(rec: &Record) -> String {
     format!(
-        "limitswap: the usage pause is over. Read the checkpoint at {} and continue the work \
-         from where it left off. If limitswap reports again that no account has room, follow \
+        "workshift: the usage pause is over. Read the checkpoint at {} and continue the work \
+         from where it left off. If workshift reports again that no account has room, follow \
          its instructions again.",
         rec.checkpoint
     )
@@ -122,7 +122,7 @@ pub fn long_text(rec: &Record) -> String {
     let stamp = local(&rec.resume_at, "%Y-%m-%d %H:%M %Z");
     let mut lines = vec![
         format!(
-            "[limitswap] PAUSE: {}. No account can take the work, so pause until {stamp}.",
+            "[workshift] PAUSE: {}. No account can take the work, so pause until {stamp}.",
             rec.reason
         ),
         "1. Finish or safely stop the current step. Do not start new work.".into(),
@@ -139,7 +139,7 @@ pub fn long_text(rec: &Record) -> String {
 pub fn short_text(rec: &Record) -> String {
     let done = rec.harness.pause_reminder();
     format!(
-        "[limitswap] Usage pause until {} (checkpoint: {}). {done}",
+        "[workshift] Usage pause until {} (checkpoint: {}). {done}",
         local(&rec.resume_at, "%H:%M %Z"),
         rec.checkpoint
     )
@@ -149,9 +149,9 @@ pub fn short_text(rec: &Record) -> String {
 /// checkpoint and schedules the resume when the subagent returns.
 pub fn subagent_text(d: &Decision) -> String {
     format!(
-        "[limitswap] PAUSE: {}. You are a subagent. Stop now: do not start new work or more tool \
+        "[workshift] PAUSE: {}. You are a subagent. Stop now: do not start new work or more tool \
          calls. End your turn with a short report to your parent agent: what you did, what is \
-         left, and that limitswap paused the work. Do not write a checkpoint or schedule a \
+         left, and that workshift paused the work. Do not write a checkpoint or schedule a \
          resume. The parent agent does that.",
         d.reason
     )
