@@ -5,8 +5,9 @@
 ## Release a version
 
 1. Set the new version in `Cargo.toml`.
-2. Commit the change.
-3. Push a tag with the same version:
+2. Add a `## <version>` section to `CHANGELOG.md`. dist uses it as the GitHub release notes.
+3. Commit the change.
+4. Push a tag with the same version:
 
 ```sh
 git tag v0.4.0 && git push origin v0.4.0
